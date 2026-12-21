@@ -1,0 +1,19 @@
+# Tool config only (ruff + pytest). Dependencies live in backend/requirements*.txt.
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["frontend", "reference", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend", "."]  # "." makes scripts/ importable as a package in tests
+asyncio_mode = "auto"
+markers = ["network: hits the real TMS sandbox (excluded by default)"]
+addopts = "-m \"not network\""
+asyncio_default_fixture_loop_scope = "function"

@@ -1,0 +1,67 @@
+"""Injectable clock: the ONLY place the app asks "what time is it?".
+
+Why: business rules (re-attempt window today..today+3, no Sundays) are defined in IST,
+while servers run in UTC. At 00:30 IST it is still "yesterday" in UTC, so every
+business-date decision must go through today_ist(). Tests freeze time with FrozenClock.
+"""
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+class Clock:
+    """Real wall clock. Subclasses only need to override now_utc()."""
+
+    def now_utc(self) -> datetime:
+        return datetime.now(UTC)
+
+    def now_ist(self) -> datetime:
+        return self.now_utc().astimezone(IST)
+
+    def today_ist(self) -> date:
+        return self.now_ist().date()
+
+
+class FrozenClock(Clock):
+    """A clock stuck at a fixed instant, for tests. Accepts any tz-aware datetime."""
+
+    def __init__(self, at: datetime) -> None:
+        if at.tzinfo is None:
+            # A naive datetime is ambiguous (UTC? IST?) - exactly the bug we're guarding against.
+            raise ValueError("FrozenClock needs a timezone-aware datetime")
+        self._at = at.astimezone(UTC)
+
+    def now_utc(self) -> datetime:
+        return self._at
+
+    def advance(self, **kwargs: float) -> None:
+        self._at += timedelta(**kwargs)
+
+
+_clock: Clock = Clock()
+
+
+def get_clock() -> Clock:
+    """FastAPI dependency; override with app.dependency_overrides[get_clock] in tests."""
+    return _clock
+
+
+def set_clock(clock: Clock) -> None:
+    """Swap the process-wide clock (for non-request code such as the scheduler, in tests)."""
+    global _clock
+    _clock = clock
+
+
+# Convenience functions for code outside request handlers.
+def now_utc() -> datetime:
+    return _clock.now_utc()
+
+
+def now_ist() -> datetime:
+    return _clock.now_ist()
+
+
+def today_ist() -> date:
+    return _clock.today_ist()

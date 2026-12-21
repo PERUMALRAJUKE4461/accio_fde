@@ -1,0 +1,11 @@
+# Runtime deps. Pinned exactly so local, CI and Docker match. Supports Python 3.12+.
+fastapi==0.118.0
+uvicorn[standard]==0.37.0
+httpx==0.28.1
+pydantic==2.12.3
+pydantic-settings==2.11.0
+sqlalchemy[asyncio]==2.0.44
+asyncpg==0.31.0
+alembic==1.17.0
+# IANA tz database for ZoneInfo("Asia/Kolkata"): Windows and slim images may lack /usr/share/zoneinfo.
+tzdata==2025.2
