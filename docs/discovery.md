@@ -1,6 +1,6 @@
 # Discovery note: Dellivery NDR rescue pilot (DRAFT)
 
-Tags: (fact: brief) · (fact: call) kick-off transcript · (data) `docs/pack-analysis.md` · (probe) `docs/tms-observations.md` · (assumption)
+Tags: (fact: brief) · (fact: call) kick-off · (data) `docs/pack-analysis.md` · (probe) `docs/tms-observations.md` · (assumption)
 
 ## 1. Context & problem
 About 18% of COD shipments fail the first attempt (fact: brief). A 40-person desk calls customers from a spreadsheet and reaches ~35%, usually after the courier has marked the shipment for return (fact: brief). RTO runs at 31% and each one costs the brand ₹150–200 in two-way freight (fact: brief). At 2,000 NDRs/day (data), moving RTO from 31% to 24% avoids 140 RTOs/day, i.e. ₹21,000–28,000/day; each percentage point is worth ₹3,000–4,000/day (data).
@@ -8,11 +8,11 @@ About 18% of COD shipments fail the first attempt (fact: brief). A 40-person des
 ## 2. Users & jobs-to-be-done
 | User | Needs from the pilot |
 |---|---|
-| Ritu, ops head | Fewer RTOs; one screen showing every conversation, rescues and ₹ cost per rescue (≤ ₹10) |
+| Ritu, ops head | Fewer RTOs; one screen with every conversation, rescues, ₹ per rescue (≤ ₹10) |
 | Fatima + NDR desk agents | See every chat, take over any of them; get no-reply and angry cases, not routine ones |
 | Karan, TMS | No double re-attempts (Idempotency-Key), respect 30 req/min, don't break the sandbox |
 | Brand managers | No promises (refunds, discounts, free delivery); brand-appropriate tone and allowed actions |
-| End customers | Quick fix in their own language and script; STOP means stop |
+| End customers | Quick fix in their language and script; STOP means stop |
 | Legal | No phone numbers/addresses in third-party AI logs; opt-out honoured permanently |
 
 ## 3. Today's process
@@ -22,7 +22,7 @@ About 18% of COD shipments fail the first attempt (fact: brief). A 40-person des
 4. Often the courier has already marked RTO, so rescue is impossible.
 5. Outcomes are keyed into the TMS by hand; a vendor retry once double-booked a courier (fact: call).
 
-Failure points: latency, 35% coverage, language mismatch, re-keying errors, no audit trail.
+Failure points: latency, coverage, language, re-keying errors.
 
 ## 4. Success metrics
 | Metric | Formula | Baseline | 4-week target | Source | Owner |
@@ -48,13 +48,13 @@ Failure points: latency, 35% coverage, language mismatch, re-keying errors, no a
 
 ## 6. Key findings & contradictions
 - **30-min SLA vs 30 req/min.** A day's ~2,700 TMS calls need ~89 min of quota (data, with stated assumptions); a day's write-backs alone need ~57 min if NDRs arrive together. Messaging the customer needs no TMS call, so the *contact* SLA holds; the *write-back* is quota-bound. ⇒ interactive writes first, light polling, ask for a higher limit.
-- **The webhook drops events** (fact: call) ⇒ polling is primary, the webhook only cuts latency; dedupe on NDR id.
-- **"I never ordered this"**: sometimes the brother did (fact: call). One gentle family check, then RTO if they insist; never argue.
+- **Webhook drops events** (fact: call) ⇒ polling primary; dedupe on NDR id.
+- **"Never ordered"**: maybe a relative did (fact: call). One gentle check, then RTO; never argue.
 - **No reply ≠ RTO.** One reminder, then Ritu's team (fact: call); 21/300 samples expect this (data).
 - **STOP is not a substring.** "…stop wasting my time" is abuse → polite close, while "stop bhejna band karo" is opt-out (data).
 - **31% of NDRs have no preferred language** (613/2,000, data) ⇒ city default for the opening, then follow the customer's script.
-- **Half of NDRs are already on attempt 2** (1,015/2,000, data) ⇒ a wrong reschedule likely burns the final attempt.
-- **Probe surprises:** <!-- TODO from probe: idempotent replay status, same key + different payload, error body shapes, per_page cap, observed 5xx rate, address → auto re-attempt? -->
+- **Half of NDRs are on attempt 2** (1,015/2,000, data) ⇒ a wrong reschedule burns the last attempt.
+- **Probe surprises (probe, 22 Dec):** same key + *different* payload returns 200 with the **original** schedule, with no error; replays carry no signal. Reattempt **after RTO succeeds**; only opt-out blocks writes (409). No key ⇒ double booking. 5xx ≈ 4%. 429 from request #31, Retry-After ≈ 59 s.
 
 ## 7. Risks & mitigations
 | Risk | Mitigation | Detection |
@@ -67,11 +67,10 @@ Failure points: latency, 35% coverage, language mismatch, re-keying errors, no a
 | Rate-limit starvation | Per-key limiter; interactive writes ahead of the poller | 429 count, queue latency |
 | Distrust of an unknown chat link | Brand name + AWB + item in the opening; no payment asks in chat | Reply rate by brand |
 | Cost overrun (> ₹10) | Small model, rules first, cost logged per message | Console cost-per-rescue tile |
-
-<!-- TODO from probe: add a risk row for any TMS behaviour that differs from the docs. -->
+| TMS accepts a reattempt after RTO; ignores a changed payload under a reused key | Agent state machine blocks post-RTO writes; client compares returned state with request | Client raises on mismatch; timeline audit |
 
 ## 8. Open questions
 - **Ritu:** Allowed actions per brand (is prepaid always offered)? Desk hours for hand-offs? Is ≤ ₹10 all-in or LLM-only?
-- **Karan:** Higher rate limit or a second key? Does an address update auto-schedule a re-attempt? <!-- TODO from probe: answered? --> Webhook retry policy and signing?
-- **Fatima:** Ops contact to give abusive customers? When should a bot hand over (after N off-topic turns)?
+- **Karan:** Higher rate limit or a second key? Should the TMS reject reattempts after RTO (it accepts them today)? Webhook retry policy and signing?
+- **Fatima:** Ops contact for abusive customers? Hand over after how many off-topic turns?
 - **Legal:** Is masked text acceptable in LLM logs? Retention period for chats? Must opt-out apply across brands?

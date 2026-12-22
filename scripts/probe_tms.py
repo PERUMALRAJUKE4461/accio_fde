@@ -1,7 +1,7 @@
 """Probe the Dellivery TMS sandbox and record what it ACTUALLY does (PLAN.md §1 "Still unknown").
 
 Usage:
-    python scripts/probe_tms.py --create-tenant kawin-probe
+    python scripts/probe_tms.py --create-tenant perumal-probe
     python scripts/probe_tms.py --api-key KEY [--include-rate-test] [--out docs/tms-observations.md]
 
 Key resolution: --api-key, else TMS_API_KEY from env, else .env.probe (written by --create-tenant).
@@ -134,7 +134,7 @@ def timeline_types(timeline: list) -> list[str]:
     out = []
     for e in timeline:
         if isinstance(e, dict):
-            out.append(str(e.get("type") or e.get("event") or e.get("status") or e.get("action") or sorted(e)))
+            out.append(str(e.get("event") or e.get("type") or e.get("status") or e.get("action") or sorted(e)))
         else:
             out.append(str(e))
     return out
@@ -172,11 +172,12 @@ async def step_02(ctx: Ctx) -> StepResult:
     top = sorted(body) if isinstance(body, dict) else type(body).__name__
     item_keys = sorted(items[0]) if items else []
     np = body.get("next_page", "<absent>") if isinstance(body, dict) else "<absent>"
+    meta = {k: v for k, v in body.items() if not isinstance(v, list)} if isinstance(body, dict) else {}
     return StepResult(
         "",
         "",
         finding=f"Status {rec.status}; top-level keys {top}; {len(items)} items on page 1; "
-        f"item keys {item_keys}; next_page = {np!r}.",
+        f"item keys {item_keys}; next_page = {np!r}; non-list fields {meta}.",
     )
 
 

@@ -1,4 +1,4 @@
-"""TMS integration package: everything that talks HTTP to the Dellivery TMS.
+"""TMS integration package: everything that talks HTTP to the Dellivery TMS (PLAN.md M2).
 
-TODO(M2): implement per PLAN.md §5 M2. No business logic in Module 0.
+Public entry points: TMSClient (client.py), TMSClientFactory (registry.py), errors (errors.py).
 """

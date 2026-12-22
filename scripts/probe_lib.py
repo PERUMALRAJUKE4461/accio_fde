@@ -54,9 +54,14 @@ class ProbeRecord:
     latency_ms: float = 0.0
     attempt: int = 1
     error: str | None = None
+    # The FULL parsed body, kept in memory only for findings. `body` above is truncated for the
+    # report, and parsing a truncated body fails - that bug hid the /v1/ndr shape in run 1.
+    parsed: Any = field(default=None, repr=False)
 
     def json(self) -> Any:
-        """Parsed body, or None if it isn't (complete) JSON - e.g. truncated or HTML."""
+        """Full parsed body if available, else try the (possibly truncated) recorded text."""
+        if self.parsed is not None:
+            return self.parsed
         try:
             return json.loads(self.body)
         except (ValueError, TypeError):
@@ -144,6 +149,10 @@ class ProbeClient:
                     if k.lower() in INTERESTING_HEADERS or "ratelimit" in k.lower() or "rate-limit" in k.lower()
                 }
                 rec.body = redact(resp.text, self.api_key)[:MAX_BODY_CHARS]
+                try:
+                    rec.parsed = resp.json()
+                except ValueError:
+                    rec.parsed = None
             except httpx.HTTPError as exc:  # timeouts, connection resets, DNS…
                 rec.error = f"{type(exc).__name__}: {exc}"
             rec.latency_ms = round((time.perf_counter() - start) * 1000, 1)
@@ -278,4 +287,6 @@ def render_report(
 
 
 def records_to_json(records: list[ProbeRecord]) -> str:
-    return json.dumps([asdict(r) for r in records], indent=2, ensure_ascii=False)
+    # Drop `parsed`: it is untruncated and unredacted (customer phones), so it never leaves memory.
+    rows = [{k: v for k, v in asdict(r).items() if k != "parsed"} for r in records]
+    return json.dumps(rows, indent=2, ensure_ascii=False)

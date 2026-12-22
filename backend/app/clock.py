@@ -5,6 +5,8 @@ while servers run in UTC. At 00:30 IST it is still "yesterday" in UTC, so every
 business-date decision must go through today_ist(). Tests freeze time with FrozenClock.
 """
 
+import asyncio
+import time
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,6 +24,14 @@ class Clock:
 
     def today_ist(self) -> date:
         return self.now_ist().date()
+
+    # Monotonic time + sleep live on the clock too, so rate limiting / retry waits can be
+    # driven by a fake clock in tests (no real sleeping, fully deterministic).
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
 
 
 class FrozenClock(Clock):

@@ -46,3 +46,17 @@ a template filled with validated, TMS-verified data.
 | `app/safety` | PII tokenizer, promise guard, opt-out | M6 |
 | `app/api` + `frontend/` | Eval hooks, chat, ops console, metrics | M4 / M8 |
 | `app/clock.py` | Injectable clock; all business dates in IST | M0 |
+
+## TMS integration (M2)
+
+**Per-key client.** `TMSClientFactory` keeps one shared httpx pool and one `TMSClient` + limiter per API key (keyed by a SHA-256 fingerprint; raw keys are never stored or logged). Eval requests use the grader's key, never ours.
+
+**Rate limiting.** A sliding window (deque of send times) admits at most **28 requests in any rolling 60 s**: the TMS limit of 30 minus a 2-request safety margin for clock skew. A token bucket was rejected because a bucket of capacity B admits 30 + B in the first minute, which means 429s. Background work (the poller) may fill only 20 slots, so **8 are always reserved for live conversations**. A server 429 calls `penalize(Retry-After)`, which pauses every caller on that key.
+
+**Retry.** 5xx, timeouts and transport errors are retried up to 5 times with full-jitter backoff (0.5 s base, 8 s cap), which avoids synchronized retry waves. A 429 waits for its Retry-After without using up an attempt. All other 4xx errors raise immediately. Every call has a **20 s total budget** (overridable per call), because the eval endpoint is synchronous.
+
+**Idempotency.** `key = "ndr-" + sha256(tenant-fingerprint | awb | action | canonical payload)[:40]`. The key identifies the business intent, so it is identical across retries and restarts. Writes cannot be called without one.
+
+**Ambiguous writes.** If a write was sent and we never learned its outcome (lost response, or a 5xx after sending), the client raises `TMSUnavailable(ambiguous=True)`. The outbox (M5) must verify via `GET /v1/shipments/{awb}` before doing anything else. The chaos test runs 100 seeds with 30% failures and 30% lost responses and books zero duplicates. Using a fresh key per attempt double-books (negative control).
+
+**Pagination drift.** Paging `status=open` while closing NDRs skips items. The poller therefore pages **unfiltered** and relies on an idempotent upsert.

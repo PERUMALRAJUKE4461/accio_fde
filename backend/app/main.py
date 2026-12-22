@@ -1,9 +1,11 @@
 """FastAPI app factory: health check, API routers, and the built React SPA - one service, one URL."""
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.api import chat, ops
@@ -12,6 +14,7 @@ from app.config import Settings, get_settings
 from app.db import check_db
 from app.ingestion import webhook
 from app.logging import RequestIdMiddleware, configure_logging
+from app.tms.registry import TMSClientFactory
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +23,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
 
-    app = FastAPI(title="Dellivery NDR Rescue", version=settings.app_version)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # One TMS factory (shared connection pool + per-key limiters) for the process lifetime.
+        app.state.tms_factory = TMSClientFactory(settings)
+        try:
+            yield
+        finally:
+            await app.state.tms_factory.aclose()
+
+    app = FastAPI(title="Dellivery NDR Rescue", version=settings.app_version, lifespan=lifespan)
     app.add_middleware(RequestIdMiddleware)
 
     @app.get("/healthz")
@@ -47,6 +59,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Must be registered LAST: it's a catch-all and routes match in order.
     app.include_router(_spa_router(settings.frontend_dist_dir))
     return app
+
+
+def get_tms_factory(request: Request) -> TMSClientFactory:
+    """FastAPI dependency: the process-wide TMS client factory."""
+    return request.app.state.tms_factory
 
 
 def _spa_router(dist: Path) -> APIRouter:
