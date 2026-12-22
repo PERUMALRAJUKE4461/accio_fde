@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     poll_max_new_per_sweep: int = 25
     # Optional comma-separated brand allowlist for polling, e.g. "boAt,Plum". Empty = all brands.
     pilot_brands: str = ""
+    # Outbox (M5): after this many attempts a write is abandoned and the conversation goes to ops.
+    write_max_attempts: int = 8
     log_level: str = "INFO"
 
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"

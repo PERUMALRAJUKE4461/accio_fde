@@ -11,18 +11,19 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
 from app.ingestion.poller import poll_tenant
-from app.models import NdrEvent, ShipmentEvent, Tenant
+from app.models import Actor, NdrEvent, ShipmentEvent, Tenant, TmsWrite
 from app.tenants import get_or_create_tenant, tenant_api_key
-from app.timeline.events import get_timeline
+from app.timeline.events import get_timeline, record_event
 from app.tms.client import TMSClient
 from app.tms.errors import TMSError
 from app.tms.registry import TMSClientFactory, get_tms_factory
+from app.writeback.types import WriteStatus
 
 _basic = HTTPBasic(auto_error=False)
 
@@ -121,6 +122,90 @@ async def poll_now(
 async def scheduler_status(request: Request) -> dict:
     sched = getattr(request.app.state, "scheduler", None)
     return {"enabled": sched is not None, "jobs": sched.status() if sched else []}
+
+
+# ---------------------------------------------------------------- outbox (M5)
+
+
+def _write_out(w: TmsWrite) -> dict:
+    # Never payload_enc, never the full key: the masked payload + a key prefix are enough to
+    # recognise a write, and the full key would let anyone replay the TMS write.
+    return {
+        "id": str(w.id),
+        "awb": w.awb,
+        "action": w.action,
+        "status": w.status,
+        "payload": w.payload,
+        "key_prefix": w.idempotency_key[:12],
+        "attempts": w.attempts,
+        "ambiguous": w.ambiguous,
+        "last_error": w.last_error,
+        "next_attempt_at": w.next_attempt_at.isoformat() if w.next_attempt_at else None,
+        "created_at": w.created_at.isoformat(),
+        "done_at": w.done_at.isoformat() if w.done_at else None,
+        "conversation_id": str(w.conversation_id) if w.conversation_id else None,
+    }
+
+
+@router.get("/writes")
+async def list_writes(
+    status: str | None = None,
+    awb: str | None = None,
+    sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> dict:
+    stmt = select(TmsWrite).order_by(TmsWrite.created_at.desc()).limit(200)
+    if status:
+        stmt = stmt.where(TmsWrite.status == status)
+    if awb:
+        stmt = stmt.where(TmsWrite.awb == awb)
+    async with sf() as session:
+        rows = (await session.execute(stmt)).scalars().all()
+    return {"writes": [_write_out(w) for w in rows]}
+
+
+@router.get("/writes/stats")
+async def write_stats(sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory)) -> dict:
+    async with sf() as session:
+        counts = dict((await session.execute(select(TmsWrite.status, func.count()).group_by(TmsWrite.status))).all())
+        mean_attempts = (await session.execute(select(func.avg(TmsWrite.attempts)))).scalar()
+    ok = counts.get(WriteStatus.SUCCEEDED, 0) + counts.get(WriteStatus.VERIFIED, 0)
+    return {
+        "by_status": {s.value: counts.get(s.value, 0) for s in WriteStatus},
+        # Share of successful writes we could only confirm by reading the shipment (lost responses).
+        "verified_ratio": round(counts.get(WriteStatus.VERIFIED, 0) / ok, 3) if ok else None,
+        "mean_attempts": round(float(mean_attempts), 2) if mean_attempts is not None else None,
+    }
+
+
+@router.post("/writes/{write_id}/retry")
+async def retry_write(write_id: uuid.UUID, sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory)) -> dict:
+    """Human override for the desk: give a failed/abandoned write a fresh set of attempts.
+
+    Only failed/abandoned: a succeeded/verified write is DONE on the TMS, and re-sending a
+    pending/in_flight one would race the executor.
+    """
+    async with sf() as session, session.begin():
+        w = await session.get(TmsWrite, write_id, with_for_update=True)
+        if w is None:
+            raise HTTPException(404, "write not found")
+        if w.status not in (WriteStatus.FAILED, WriteStatus.ABANDONED):
+            raise HTTPException(409, f"write is {w.status}; only failed/abandoned writes can be retried")
+        previous = w.status
+        w.status = WriteStatus.PENDING
+        w.attempts = 0  # a fresh budget, otherwise the next failure re-abandons it immediately
+        w.next_attempt_at = None  # NULL = due now (the retry job's next tick picks it up)
+        w.done_at = None
+        record_event(
+            session,
+            tenant_id=w.tenant_id,
+            awb=w.awb,
+            conversation_id=w.conversation_id,
+            type="tms_write_requeued",
+            actor=Actor.OPERATOR,
+            data={"reason": "manual_retry", "previous_status": previous},
+            ids={"write_id": str(w.id)},
+        )
+    return _write_out(w)
 
 
 @shipments_router.get("/{awb}/timeline")

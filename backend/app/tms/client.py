@@ -340,8 +340,11 @@ class TMSClient:
         result = parse_ndr_page(resp.json())
         return next((n for n in result.items if n.awb == awb), None)
 
-    async def get_shipment(self, awb: str) -> Shipment:
-        resp = await self._request("GET", f"/v1/shipments/{quote(awb, safe='')}", priority="interactive")
+    async def get_shipment(self, awb: str, *, budget_s: float | None = None) -> Shipment:
+        # budget_s: the outbox's read-after-write check (M5) must fit in what's left of its own budget.
+        resp = await self._request(
+            "GET", f"/v1/shipments/{quote(awb, safe='')}", priority="interactive", budget_s=budget_s
+        )
         return parse_shipment(resp.json())
 
     async def check_pincode(self, pincode: str) -> PincodeResult:
@@ -365,19 +368,38 @@ class TMSClient:
     # idempotency_key is keyword-only with NO default: forgetting it must be a TypeError,
     # because a write without a key is exactly how double-bookings happen.
 
-    async def _write(self, awb: str, action: str, body: dict[str, Any], idempotency_key: str) -> WriteResult:
+    async def _write(
+        self,
+        awb: str,
+        action: str,
+        body: dict[str, Any],
+        idempotency_key: str,
+        *,
+        budget_s: float | None = None,
+        priority: Priority = "interactive",
+    ) -> WriteResult:
         _require("idempotency_key", idempotency_key)
         resp = await self._request(
             "POST",
             f"/v1/shipments/{quote(_require('awb', awb), safe='')}/{action}",
             json=body,
             idempotency_key=idempotency_key,
-            priority="interactive",
+            priority=priority,
+            budget_s=budget_s,
         )
         return parse_write(resp.json() if resp.content else {}, dict(resp.headers))
 
+    # budget_s / priority on every write: the outbox executor (M5) passes what's left of ITS budget.
     async def schedule_reattempt(
-        self, awb: str, *, date: date, slot: str, note: str = "", idempotency_key: str
+        self,
+        awb: str,
+        *,
+        date: date,
+        slot: str,
+        note: str = "",
+        idempotency_key: str,
+        budget_s: float | None = None,
+        priority: Priority = "interactive",
     ) -> WriteResult:
         # Validate locally first: a request the TMS will reject still costs quota.
         if not is_valid_reattempt_date(date, self.clock.today_ist()):
@@ -385,13 +407,27 @@ class TMSClient:
         if slot not in SLOTS:
             raise ValueError(f"slot must be one of {SLOTS}, got {slot!r}")
         result = await self._write(
-            awb, "reattempt", {"date": date.isoformat(), "slot": slot, "note": note.strip()}, idempotency_key
+            awb,
+            "reattempt",
+            {"date": date.isoformat(), "slot": slot, "note": note.strip()},
+            idempotency_key,
+            budget_s=budget_s,
+            priority=priority,
         )
         _check_applied(result, "next_attempt", {"date": date.isoformat(), "slot": slot}, idempotency_key, awb)
         return result
 
     async def update_address(
-        self, awb: str, *, line1: str, landmark: str | None, city: str, pincode: str, idempotency_key: str
+        self,
+        awb: str,
+        *,
+        line1: str,
+        landmark: str | None,
+        city: str,
+        pincode: str,
+        idempotency_key: str,
+        budget_s: float | None = None,
+        priority: Priority = "interactive",
     ) -> WriteResult:
         body = {
             "line1": _require("line1", line1),
@@ -399,18 +435,33 @@ class TMSClient:
             "city": _require("city", city),
             "pincode": _check_pincode(pincode),
         }
-        result = await self._write(awb, "address", body, idempotency_key)
+        result = await self._write(awb, "address", body, idempotency_key, budget_s=budget_s, priority=priority)
         _check_applied(result, "address", {"line1": body["line1"], "pincode": body["pincode"]}, idempotency_key, awb)
         return result
 
-    async def switch_to_prepaid(self, awb: str, *, idempotency_key: str) -> WriteResult:
-        return await self._write(awb, "payment-mode", {"mode": "prepaid"}, idempotency_key)
+    async def switch_to_prepaid(
+        self, awb: str, *, idempotency_key: str, budget_s: float | None = None, priority: Priority = "interactive"
+    ) -> WriteResult:
+        return await self._write(
+            awb, "payment-mode", {"mode": "prepaid"}, idempotency_key, budget_s=budget_s, priority=priority
+        )
 
-    async def mark_rto(self, awb: str, *, reason: str, idempotency_key: str) -> WriteResult:
-        return await self._write(awb, "rto", {"reason": _require("reason", reason)}, idempotency_key)
+    async def mark_rto(
+        self,
+        awb: str,
+        *,
+        reason: str,
+        idempotency_key: str,
+        budget_s: float | None = None,
+        priority: Priority = "interactive",
+    ) -> WriteResult:
+        body = {"reason": _require("reason", reason)}
+        return await self._write(awb, "rto", body, idempotency_key, budget_s=budget_s, priority=priority)
 
-    async def opt_out(self, awb: str, *, idempotency_key: str) -> WriteResult:
-        return await self._write(awb, "opt-out", {}, idempotency_key)
+    async def opt_out(
+        self, awb: str, *, idempotency_key: str, budget_s: float | None = None, priority: Priority = "interactive"
+    ) -> WriteResult:
+        return await self._write(awb, "opt-out", {}, idempotency_key, budget_s=budget_s, priority=priority)
 
     # ------------------------------------------------------------------ admin / sandbox
 

@@ -20,9 +20,11 @@ from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     Numeric,
@@ -269,7 +271,11 @@ class TmsWrite(Base):
     """The OUTBOX (processed in Module 5)."""
 
     __tablename__ = "tms_writes"
-    __table_args__ = (Index("ix_tms_writes_status_next", "status", "next_attempt_at"),)
+    __table_args__ = (
+        Index("ix_tms_writes_status_next", "status", "next_attempt_at"),
+        # Per-AWB ordering check on every claim (M5): "is an older write for this AWB unfinished?"
+        Index("ix_tms_writes_tenant_awb", "tenant_id", "awb"),
+    )
 
     id: Mapped[uuid.UUID] = _pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
@@ -287,8 +293,14 @@ class TmsWrite(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     response_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when a worker claims the row (status in_flight). It is the "lease": a row in_flight with
+    # an old claimed_at means the worker died mid-call (M5 retry job resets it).
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Insertion order. Orders writes for one AWB (address before reattempt) even when two rows
+    # share a created_at (enqueued in the same transaction).
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
     created_at: Mapped[datetime] = _created()
-    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # = settled at (terminal)
 
 
 class ShipmentEvent(Base):

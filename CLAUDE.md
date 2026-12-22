@@ -23,6 +23,10 @@ PLAN.md is the source of truth for architecture, stack and module boundaries. Re
 7. **Abuse vs refusal vs no_promise:** none / RTO / none-but-continue. Abuse never triggers RTO.
 Also: retries must reuse the same Idempotency-Key (TMS loses responses to successful writes); verify via `GET /v1/shipments/{awb}`. Eval message endpoint is synchronous through write-back. Reply in the customer's language AND script.
 
+## Tests
+Tests live in backend/tests/<module>/; when a prompt says tests/<x>, use backend/tests/<x>.
+`pytest` from the repo root finds them via `testpaths`/`pythonpath` in the root `pyproject.toml` (no pytest.ini).
+
 ## Commands (run from repo root unless noted)
 ```bash
 python -m venv .venv && .venv/Scripts/activate        # Windows; use .venv/bin/activate on Linux/macOS

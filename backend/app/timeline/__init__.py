@@ -1,4 +1,1 @@
-"""Timeline package: append-only shipment events.
-
-TODO(M5): implement per PLAN.md §5 M5. No business logic in Module 0.
-"""
+"""Append-only shipment timeline (events.py). Write-back events are recorded by app.writeback."""

@@ -1,4 +1,11 @@
-"""Write-back package: outbox of TMS writes with stable idempotency keys.
+"""Write-back (M5): every TMS write goes through a transactional outbox (tms_writes).
 
-TODO(M5): implement per PLAN.md §5 M5. No business logic in Module 0.
+  outbox.enqueue_write   record the intent + a stored idempotency key (caller's transaction)
+  executor.execute_write claim → send with the stored key → verify if the response was lost → settle
+  retry_job              every 30 s: crash recovery for stale in_flight rows + due retries
+  verify.effect_present  read-after-write check against GET /v1/shipments/{awb}
+  optout                 local suppression first, TMS opt-out via the outbox
+  executor.register_settlement_handler  how M4B learns that a write settled
+
+TODO(M4B): register the settlement handler that feeds WriteSucceeded/WriteFailed into core.step().
 """

@@ -17,6 +17,7 @@ from app.ingestion.poller import poll_all_tenants
 from app.logging import RequestIdMiddleware, configure_logging
 from app.scheduler import Scheduler
 from app.tms.registry import TMSClientFactory, get_tms_factory  # noqa: F401 (re-exported)
+from app.writeback.retry_job import run_outbox_retry
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             # TODO(M4): sched.register("send_openings", 15, ...)
             # TODO(M4): sched.register("reminders", 60, ...)
-            # TODO(M5): sched.register("outbox_retry", 30, ...)
+            sched.register(
+                "outbox_retry",
+                30,
+                lambda: run_outbox_retry(get_sessionmaker(), factory),
+                jitter_s=5,
+            )
             await sched.start()
             app.state.scheduler = sched
         try:

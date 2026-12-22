@@ -88,3 +88,19 @@ a template filled with validated, TMS-verified data.
 **Traps.** STOP: opt-out only when the whole message is "stop" or an explicit phrase, so "stop wasting my time" is abuse. Dates: phrases match longest first, and each match is blanked so "tomorrow" can't re-match inside "day after tomorrow" (same for நாளை மறுநாள்). Sunday: a Sunday inside the window is moved to Monday and *confirmed*, never written silently; out-of-window requests list the valid dates. Pincodes: phones are removed first; a 5- or 7-digit number after a pincode word or at the end is rejected, never sent to the TMS, and a pincode-only correction keeps line1 and landmark from the earlier turn.
 
 **No-promise templates.** Every reply is a template in en, Hinglish, hi and ta; none contains a promise word (refund, discount, free, off, छूट, இலவசம்…). `no_promise` declines without naming the thing asked for, so M6's outbound guard can block those words with zero exceptions. A write happens only after an explicit "yes", and the "Done!" reply is sent only after the TMS write succeeds.
+
+## Write-back (M5)
+
+**Outbox.** The conversation handler never calls the TMS. It inserts a `tms_writes` row in the same transaction that moves the conversation to WRITING. Both commit or neither does. The idempotency key is computed once from (tenant scope, AWB, action, whitelisted payload) and stored. Payloads hold no timestamps, so a duplicate "yes" returns the existing row. `payload` is masked for the console; the real one is encrypted in `payload_enc`.
+
+**Claim, then call.** `execute_write` claims a row in a short transaction (`FOR UPDATE SKIP LOCKED`, pending → in_flight, `claimed_at`) and commits before any HTTP call. No lock or transaction spans the network; the in_flight status is a lease that survives crashes.
+
+**Per-AWB order.** A row is claimable only if no other write for its AWB is in flight and no older one (by `seq`) is pending. The check runs under `pg_advisory_xact_lock(tenant:awb)`, so an address update lands before the reattempt that depends on it.
+
+**Lost responses.** A timeout or 5xx after sending is ambiguous. The executor reads `GET /v1/shipments/{awb}` for the effect: our date and slot in a REATTEMPT_SCHEDULED entry, the new address, PREPAID_*, RTO_*, or `opted_out`. If the effect is present the row becomes `verified`; if not, it is resent later with the same key. A 422, a 409 or an expired date fails at once. Backoff runs from 30 s up to 30 min; after 8 attempts the write is `abandoned` and the conversation goes to HUMAN (`handed_to_ops`).
+
+**Crash recovery.** `outbox_retry` runs every 30 s. It returns in_flight rows older than 2 min to pending and resends them with the stored key. A negative-control test shows a key generated at send time double-books.
+
+**Local-first opt-out.** `customer_optouts` commits with the outbox row, so suppression holds while the TMS is down.
+
+**Proof.** The chaos test runs 100 seeds with 25% failures before commit, 25% responses lost after commit and 10% crashes after send. Result: 0 duplicates, 0 local/TMS mismatches, nothing left in_flight, one settlement callback per terminal write.

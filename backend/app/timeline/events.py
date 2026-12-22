@@ -37,6 +37,7 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "tms_write_succeeded",
         "tms_write_verified",
         "tms_write_failed",
+        "tms_write_requeued",
         "guard_triggered",
         "human_takeover",
         "human_handback",
@@ -56,8 +57,13 @@ def record_event(
     actor: str,
     data: dict[str, Any] | None = None,
     conversation_id: uuid.UUID | None = None,
+    ids: dict[str, str] | None = None,
 ) -> ShipmentEvent:
-    """Add one timeline row to the session (no flush/commit). Data is PII-masked first."""
+    """Add one timeline row to the session (no flush/commit). Data is PII-masked first.
+
+    `ids` are identifiers WE generated (write UUIDs, idempotency-key prefixes). They are added
+    AFTER masking: they aren't PII, and the pincode mask would mangle any 6-digit run inside a UUID.
+    """
     if type not in EVENT_TYPES:
         raise ValueError(f"unknown timeline event type: {type!r}")
     Actor(actor)  # raises ValueError for an unknown actor
@@ -66,7 +72,7 @@ def record_event(
         awb=awb,
         type=type,
         actor=actor,
-        data=mask_obj(data or {}),
+        data={**mask_obj(data or {}), **(ids or {})},
         conversation_id=conversation_id,
     )
     session.add(event)
