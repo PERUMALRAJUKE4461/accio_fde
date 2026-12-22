@@ -36,8 +36,19 @@ class Settings(BaseSettings):
     app_base_url: str = "http://localhost:8000"
     app_version: str = "0.1.0"
 
+    # PII at rest (M3). Fernet key(s), comma-separated: the FIRST encrypts, all decrypt (rotation).
+    app_encryption_key: SecretStr | None = None
+    phone_hash_pepper: SecretStr | None = None
+
     reminder_after_minutes: int = 30
-    poll_interval_seconds: int = 60
+    # Background jobs. Default on (prod); tests set ENABLE_SCHEDULER=false.
+    enable_scheduler: bool = True
+    poll_interval_seconds: int = 120
+    poll_max_pages: int = 50
+    # Cap new NDRs per sweep so the demo doesn't spawn 2,000 conversations (LLM cost, noisy console).
+    poll_max_new_per_sweep: int = 25
+    # Optional comma-separated brand allowlist for polling, e.g. "boAt,Plum". Empty = all brands.
+    pilot_brands: str = ""
     log_level: str = "INFO"
 
     frontend_dist_dir: Path = _REPO_ROOT / "frontend" / "dist"
@@ -55,6 +66,11 @@ class Settings(BaseSettings):
         # channel_binding is a libpq-only option Neon adds; asyncpg errors on it.
         v = v.replace("&channel_binding=require", "").replace("?channel_binding=require&", "?")
         return v
+
+    @property
+    def pilot_brand_set(self) -> set[str] | None:
+        brands = {b.strip() for b in self.pilot_brands.split(",") if b.strip()}
+        return brands or None
 
 
 @lru_cache

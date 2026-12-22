@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 
 import httpx
+from fastapi import Request
 
 from app.clock import Clock
 from app.config import Settings
@@ -69,3 +70,8 @@ class TMSClientFactory:
 
     async def aclose(self) -> None:
         await self.http.aclose()
+
+
+def get_tms_factory(request: Request) -> TMSClientFactory:
+    """FastAPI dependency: the process-wide factory created in the app lifespan."""
+    return request.app.state.tms_factory

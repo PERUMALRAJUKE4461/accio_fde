@@ -7,5 +7,6 @@ pydantic-settings==2.11.0
 sqlalchemy[asyncio]==2.0.44
 asyncpg==0.31.0
 alembic==1.17.0
+cryptography==46.0.3
 # IANA tz database for ZoneInfo("Asia/Kolkata"): Windows and slim images may lack /usr/share/zoneinfo.
 tzdata==2025.2

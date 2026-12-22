@@ -17,3 +17,7 @@ asyncio_mode = "auto"
 markers = ["network: hits the real TMS sandbox (excluded by default)"]
 addopts = "-m \"not network\""
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency injection uses Depends() in defaults by design.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]

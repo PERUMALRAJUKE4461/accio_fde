@@ -18,8 +18,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md). Core principle: *the LLM understands and
 ## Local setup
 Requires Python 3.12+, Node 22, Docker.
 ```bash
-cp .env.example .env
+cp .env.example .env                 # then set APP_ENCRYPTION_KEY and PHONE_HASH_PEPPER (see comments)
 docker compose up --build            # app + Postgres on http://localhost:8000
+python scripts/seed_demo.py --max-new 25   # from the host; uses DATABASE_URL (compose DB on localhost:5432)
 ```
 Without Docker for the app:
 ```bash
@@ -46,15 +47,23 @@ uv would be faster but adds a tool to explain and install. For one service with 
 | `OPS_PASSWORD` | – | Ops console login (secret) |
 | `APP_BASE_URL` | `http://localhost:8000` | Public URL for chat links |
 | `APP_VERSION` | `0.1.0` | Reported by `/healthz` |
+| `APP_ENCRYPTION_KEY` | – | Fernet key(s) for PII at rest (secret; comma-separated for rotation) |
+| `PHONE_HASH_PEPPER` | – | HMAC pepper for phone hashes used by opt-out matching (secret) |
 | `REMINDER_AFTER_MINUTES` | `30` | Single reminder delay |
-| `POLL_INTERVAL_SECONDS` | `60` | NDR poller interval |
+| `ENABLE_SCHEDULER` | `true` | Run background jobs (poller) in this process |
+| `POLL_INTERVAL_SECONDS` | `120` | NDR poller interval |
+| `POLL_MAX_PAGES` | `50` | Max list pages per sweep |
+| `POLL_MAX_NEW_PER_SWEEP` | `25` | Max new NDRs ingested per sweep (demo cost cap) |
+| `PILOT_BRANDS` | empty | Optional comma-separated brand allowlist for polling |
+| `TEST_DATABASE_URL` | – | Tests only: separate Postgres DB (truncated by tests) |
 | `LOG_LEVEL` | `INFO` | JSON log level |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | Built SPA location (`/app/static` in Docker) |
 
 ## Testing
 ```bash
 ruff check .
-pytest -q                     # unit tests; RUN_DB_TESTS=1 adds real-Postgres checks (CI does this)
+pytest -q                     # unit tests; DB tests skip unless TEST_DATABASE_URL is set
+TEST_DATABASE_URL=postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_test pytest -q   # full suite
 ```
 
 ## Eval hooks

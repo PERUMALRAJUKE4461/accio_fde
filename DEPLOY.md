@@ -21,6 +21,9 @@ One service, one URL: FastAPI serves the API and the built SPA. On start the con
    TMS_API_KEY=<your tenant key>
    LLM_PROVIDER=… LLM_API_KEY=… LLM_MODEL=…
    OPS_PASSWORD=<strong password>
+   APP_ENCRYPTION_KEY=<Fernet key: see .env.example>   # back it up: losing it makes stored PII unreadable
+   PHONE_HASH_PEPPER=<long random string>              # never change after data exists (breaks opt-out matching)
+   ENABLE_SCHEDULER=true
    APP_BASE_URL=https://<app>.up.railway.app
    APP_VERSION=<git sha or 0.1.x>
    LOG_LEVEL=INFO
@@ -35,6 +38,14 @@ fly launch --no-deploy                 # uses the Dockerfile; internal_port = 80
 fly secrets set DATABASE_URL=... ENABLE_EVAL_HOOKS=true TMS_API_KEY=... OPS_PASSWORD=... APP_BASE_URL=https://<app>.fly.dev
 # in fly.toml: auto_stop_machines = "off", min_machines_running = 1, [[http_service.checks]] path = "/healthz"
 fly deploy
+```
+
+## 2b. Seed + webhook (after the first deploy)
+```bash
+# From your machine, pointing at the LIVE database (Neon URL):
+DATABASE_URL=<neon url> APP_ENCRYPTION_KEY=<same as Railway> PHONE_HASH_PEPPER=<same> \
+APP_BASE_URL=https://<app> TMS_API_KEY=<your key> python scripts/seed_demo.py --max-new 25
+curl -u ops:$OPS_PASSWORD https://<app>/api/ops/scheduler        # poll_all_tenants runs > 0
 ```
 
 ## 3. Verify after every deploy

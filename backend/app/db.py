@@ -57,3 +57,12 @@ async def check_db() -> bool:
         return True
     except Exception:  # any failure (DNS, auth, timeout) means "db down" for health purposes
         return False
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """FastAPI dependency returning the session FACTORY (not a session).
+
+    Ingestion opens one short transaction per NDR, so handlers need the factory. Tests override
+    this one dependency to point everything at the test database.
+    """
+    return get_sessionmaker()

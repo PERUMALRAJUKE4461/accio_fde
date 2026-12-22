@@ -17,6 +17,8 @@ jobs:
           --health-interval 2s --health-timeout 3s --health-retries 20
     env:
       DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr
+      # Postgres-specific tests (ON CONFLICT, partial index, trigger, advisory locks) run here.
+      TEST_DATABASE_URL: postgresql+asyncpg://ndr:ndr@localhost:5432/ndr
       RUN_DB_TESTS: "1"
     steps:
       - uses: actions/checkout@v4

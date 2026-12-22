@@ -5,16 +5,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.api import chat, ops
 from app.api import eval as eval_api
 from app.config import Settings, get_settings
-from app.db import check_db
+from app.db import check_db, get_engine, get_sessionmaker
 from app.ingestion import webhook
+from app.ingestion.poller import poll_all_tenants
 from app.logging import RequestIdMiddleware, configure_logging
-from app.tms.registry import TMSClientFactory
+from app.scheduler import Scheduler
+from app.tms.registry import TMSClientFactory, get_tms_factory  # noqa: F401 (re-exported)
 
 log = logging.getLogger(__name__)
 
@@ -26,11 +28,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # One TMS factory (shared connection pool + per-key limiters) for the process lifetime.
-        app.state.tms_factory = TMSClientFactory(settings)
+        factory = TMSClientFactory(settings)
+        app.state.tms_factory = factory
+        app.state.scheduler = None
+        if settings.enable_scheduler:
+            sched = Scheduler(get_engine())
+            sched.register(
+                "poll_all_tenants",
+                settings.poll_interval_seconds,
+                lambda: poll_all_tenants(get_sessionmaker(), factory, settings),
+                jitter_s=10,
+            )
+            # TODO(M4): sched.register("send_openings", 15, ...)
+            # TODO(M4): sched.register("reminders", 60, ...)
+            # TODO(M5): sched.register("outbox_retry", 30, ...)
+            await sched.start()
+            app.state.scheduler = sched
         try:
             yield
         finally:
-            await app.state.tms_factory.aclose()
+            if app.state.scheduler is not None:
+                await app.state.scheduler.stop()
+            await factory.aclose()
 
     app = FastAPI(title="Dellivery NDR Rescue", version=settings.app_version, lifespan=lifespan)
     app.add_middleware(RequestIdMiddleware)
@@ -49,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(ops.router)
+    app.include_router(ops.shipments_router)
     app.include_router(chat.router)
     app.include_router(webhook.router)
     if settings.enable_eval_hooks:
@@ -59,11 +79,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Must be registered LAST: it's a catch-all and routes match in order.
     app.include_router(_spa_router(settings.frontend_dist_dir))
     return app
-
-
-def get_tms_factory(request: Request) -> TMSClientFactory:
-    """FastAPI dependency: the process-wide TMS client factory."""
-    return request.app.state.tms_factory
 
 
 def _spa_router(dist: Path) -> APIRouter:

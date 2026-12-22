@@ -334,8 +334,10 @@ class TMSClient:
             page = result.next_page
         log.info("tms_iter_ndrs", extra={"fields": {"pages": pages, "unique": len(seen), "dupes": dupes}})
 
-    async def get_ndr_by_awb(self, awb: str) -> NDREvent | None:
-        result = await self.list_ndr_page(awb=awb, priority="interactive")
+    async def get_ndr_by_awb(self, awb: str, *, budget_s: float | None = None) -> NDREvent | None:
+        params = {"page": 1, "per_page": MAX_PER_PAGE, "awb": awb}
+        resp = await self._request("GET", "/v1/ndr", params=params, priority="interactive", budget_s=budget_s)
+        result = parse_ndr_page(resp.json())
         return next((n for n in result.items if n.awb == awb), None)
 
     async def get_shipment(self, awb: str) -> Shipment:

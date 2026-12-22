@@ -60,3 +60,19 @@ a template filled with validated, TMS-verified data.
 **Ambiguous writes.** If a write was sent and we never learned its outcome (lost response, or a 5xx after sending), the client raises `TMSUnavailable(ambiguous=True)`. The outbox (M5) must verify via `GET /v1/shipments/{awb}` before doing anything else. The chaos test runs 100 seeds with 30% failures and 30% lost responses and books zero duplicates. Using a fresh key per attempt double-books (negative control).
 
 **Pagination drift.** Paging `status=open` while closing NDRs skips items. The poller therefore pages **unfiltered** and relies on an idempotent upsert.
+
+## Data model & ingestion (M3)
+
+**Tables.** `tenants` (one per TMS key; the key is stored as a SHA-256 hash plus ciphertext), `brand_configs` (10 pilot brands, seeded by the migration), `ndr_events`, `conversations`, `messages`, `tms_writes` (the outbox, used in M5), `shipment_events` (the timeline) and `customer_optouts`. Enum-like columns are strings validated in Python, because Postgres ENUMs are slow to migrate.
+
+**Constraints over app checks.** `UNIQUE(tenant_id, tms_ndr_id)` with `INSERT … ON CONFLICT DO NOTHING` dedupes NDRs even when the webhook and the poller deliver the same NDR at the same moment. A partial unique index allows only one *open* conversation per NDR. A SELECT-then-INSERT check in code would race; the database cannot.
+
+**Webhook + poll.** The webhook gives low latency; it answers 202 and leaves the NDR to the poller when it can't complete. The poller is the safety net: it pages `status=open` to save quota. Closing NDRs during a sweep can make it skip some, but a skipped NDR is still open, so the next sweep ingests it. The cost is at most one extra poll interval of latency. New NDRs per sweep are capped (`POLL_MAX_NEW_PER_SWEEP`), so the demo doesn't open 2,000 conversations.
+
+**Eval tenants are never polled** (`poll_enabled=false`, also enforced in code). Polling a grader's tenant would message their 2,000 sandbox customers and use up their rate limit.
+
+**Timeline.** `shipment_events` is append-only: a DB trigger rejects UPDATE and DELETE, so the audit trail can't be edited, even by our own bugs. Event data is PII-masked.
+
+**PII at rest.** Name, phone, address line and the raw NDR are Fernet-encrypted (MultiFernet supports key rotation). Opt-outs match on HMAC(pepper, normalised phone), so "STOP" covers the customer across shipments without storing their number in clear.
+
+**Scheduler.** Each job runs in-process, and each tick first takes `pg_try_advisory_lock(hashtext(job))`. If 2 replicas or 2 workers are running, each tick still runs once.

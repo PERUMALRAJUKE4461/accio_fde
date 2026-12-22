@@ -34,7 +34,7 @@ import math
 import random
 import re
 from collections import Counter, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -70,7 +70,8 @@ def synthetic_ndrs(n: int, seed: int = 0) -> list[dict[str, Any]]:
             "attempted_at": "2026-12-20T10:00:00Z",
             "payment_mode": "COD",
             "cod_amount": 500,
-            "customer": {"name": f"Test Customer {i}", "phone": "0000000000", "preferred_language": None},
+            # Distinct, obviously fake numbers so opt-out hashing and "no plaintext phone" tests mean something.
+            "customer": {"name": f"Test Customer {i}", "phone": f"98765{i:05d}", "preferred_language": None},
             "address": {"line1": f"{i}, Test Street", "city": "Mumbai", "pincode": "400001"},
             "items": [{"sku": "SKU1", "name": "Thing", "qty": 1}],
         }
@@ -119,6 +120,7 @@ class FakeTMS:
         unserviceable_pincodes: Iterable[str] = ("999999",),
         valid_keys: Iterable[str] | None = None,
         repeat_item_across_pages: bool = False,
+        after_page: Callable[[int], None] | None = None,
     ) -> None:
         self.clock = clock or FakeClock()
         self.rng = random.Random(seed)
@@ -129,6 +131,9 @@ class FakeTMS:
         self.unserviceable = set(unserviceable_pincodes)
         self.valid_keys = set(valid_keys) if valid_keys is not None else None
         self.repeat_item_across_pages = repeat_item_across_pages
+        # Called with the page number after a /v1/ndr page is served (e.g. to simulate NDRs
+        # being closed mid-sweep for the pagination-drift test).
+        self.after_page = after_page
 
         self.ndrs: list[dict[str, Any]] = []
         self.shipments: dict[str, dict[str, Any]] = {}
@@ -143,6 +148,7 @@ class FakeTMS:
         self.requests: list[httpx.Request] = []  # every request received, for assertions
         self.calls_total = 0
         self.calls_by_path: Counter[str] = Counter()
+        self.calls_by_key: Counter[str] = Counter()  # bearer key → calls (eval tenants must stay at 0)
         self._windows: dict[str, deque[float]] = {}
         self._sandbox_seq = 0
 
@@ -241,6 +247,7 @@ class FakeTMS:
 
         auth = request.headers.get("Authorization", "")
         key = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+        self.calls_by_key[key] += 1
         if not key or (self.valid_keys is not None and key not in self.valid_keys):
             return _error(401, "UNAUTHORIZED", "Missing or invalid API key")  # TODO(probe): real 401 code
         if (limited := self._rate_limited(key)) is not None:
@@ -281,6 +288,8 @@ class FakeTMS:
         if self.repeat_item_across_pages and page > 1 and start > 0:
             items = [rows[start - 1], *items]  # simulate an item shifting into the next page
         next_page = page + 1 if start + per_page < len(rows) else None
+        if self.after_page is not None:
+            self.after_page(page)
         # Shape observed in probe step_02.
         return _json(
             200, {"data": items, "page": page, "per_page": per_page, "total": len(rows), "next_page": next_page}
