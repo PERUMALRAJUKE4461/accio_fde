@@ -1,4 +1,4 @@
-"""Deterministic per-conversation state machine (NEW→GREETED→COLLECTING→CONFIRMING→WRITING→RESOLVED + side exits).
+"""Superseded by core.py (the state machine is the pure reducer step()) and types.ConvState.
 
-TODO(M4): implement per PLAN.md §5 M4. No business logic in Module 0.
+Kept as a pointer so the PLAN.md §6 repo layout still resolves. TODO(M4B): delete if unused.
 """

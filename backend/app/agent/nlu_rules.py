@@ -1,0 +1,336 @@
+"""Deterministic NLU: lexicon + regex -> NLUResult. No I/O, no LLM.
+
+Rule of thumb: rules may say "I don't know" (confidence='uncertain', Module 4B then asks the LLM),
+but must never be confidently wrong. Every 'certain' below requires an explicit lexicon hit.
+"""
+
+import re
+
+from app.agent import lexicon as lx
+from app.agent.language import detect_language
+from app.agent.normalize import light, normalize_text, words
+from app.agent.types import ConversationState, ConvState, Intent, NDRContext, NLUResult
+
+# ---------------- dates & slots ----------------
+_DAY_TABLE: dict[str, int] = {p: off for per_lang in lx.DAY_OFFSET.values() for p, off in per_lang.items()}
+_SLOT_TABLE: dict[str, str] = {p: s for per_lang in lx.SLOT.values() for p, s in per_lang.items()}
+
+
+def _find_all(norm: str, table: dict) -> tuple[list, str]:
+    """All values whose phrase occurs, longest phrase first; each hit is blanked out so a shorter
+    phrase can't re-match inside it ("day after tomorrow" must not also count as "tomorrow")."""
+    found = []
+    for phrase in lx.longest_first(table):
+        pattern = re.compile(lx.phrase_pattern(phrase))
+        while m := pattern.search(norm):
+            found.append(table[phrase])
+            norm = norm[: m.start()] + " " * (m.end() - m.start()) + norm[m.end() :]
+    return found, norm
+
+
+def find_day_offset(norm: str) -> tuple[int | None, bool]:
+    """(offset, ambiguous). Two different offsets ("tomorrow or day after") -> (None, True)."""
+    found, _ = _find_all(norm, _DAY_TABLE)
+    distinct = set(found)
+    if len(distinct) == 1:
+        return distinct.pop(), False
+    return None, len(distinct) > 1
+
+
+def find_slot(norm: str) -> tuple[str | None, bool]:
+    """(slot, ambiguous). "morning or evening" -> (None, True)."""
+    found, _ = _find_all(norm, _SLOT_TABLE)
+    distinct = set(found)
+    if len(distinct) == 1:
+        return distinct.pop(), False
+    return None, len(distinct) > 1
+
+
+# ---------------- pincodes ----------------
+# Indian mobile numbers (optionally +91/0, optionally split 5+5) are removed before looking for
+# pincodes, so "98765 43210" never yields a 5-digit "invalid pincode".
+_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")
+_PIN_WORD = "|".join(re.escape(w) for w in lx.longest_first(lx.PINCODE_WORDS))
+# "pincode 41102", "pin: 411021", "पिनकोड 110016". (?i) only affects Latin.
+_PIN_AFTER_WORD = re.compile(rf"(?i)(?<![a-z])(?:{_PIN_WORD})\s*(?:no\.?|number)?\s*[:\-]?\s*(\d{{3,8}})(?!\d)")
+# A standalone digit run: not glued to letters, digits or a hyphen ("B-17", "Sector21", "302A").
+_STANDALONE = re.compile(r"(?<![A-Za-z0-9-])(\d+)(?![0-9A-Za-z-])")
+_VALID_PIN = re.compile(r"^[1-9]\d{5}$")
+
+
+def _is_suspect(num: str) -> bool:
+    """Looks like a mistyped pincode: 5 or 7 digits, or 6 digits starting with 0."""
+    return len(num) in (5, 7) or (len(num) == 6 and num[0] == "0")
+
+
+def extract_pincodes(text: str, expect_pincode: bool = False) -> tuple[list[str], list[str]]:
+    """(valid, invalid). valid = 6 digits not starting with 0, standalone.
+
+    invalid = a suspect number right after a pincode word, or ending the message, or anywhere when
+    we just asked for a pincode (expect_pincode). Short numbers like "Flat 302", "Sector 21",
+    "House 14" are never pincodes, valid or invalid.
+    """
+    t = _PHONE.sub(" ", light(text))
+    valid: list[str] = []
+    invalid: list[str] = []
+    for m in _PIN_AFTER_WORD.finditer(t):
+        (valid if _VALID_PIN.match(m.group(1)) else invalid).append(m.group(1))
+    standalone = [m.group(1) for m in _STANDALONE.finditer(t)]
+    for num in standalone:
+        if _VALID_PIN.match(num) and num not in valid:
+            valid.append(num)
+    last = re.search(r"(\d+)\W*$", t)
+    for num in standalone:
+        if num in invalid or num in valid or not _is_suspect(num):
+            continue
+        ends_message = last is not None and last.group(1) == num
+        if ends_message or expect_pincode:
+            invalid.append(num)
+    return valid, invalid
+
+
+# ---------------- address ----------------
+_LM_PREFIX = re.compile(
+    r"(?i)(?:^|\s)(?:" + "|".join(re.escape(m) for m in lx.longest_first(lx.LANDMARK_PREFIX)) + r")\.?\s+(.+)$"
+)
+_LM_SUFFIX = re.compile(
+    r"(?i)^(.+?)\s+(?:" + "|".join(re.escape(m) for m in lx.longest_first(lx.LANDMARK_SUFFIX)) + r")$"
+)
+# Unknown preface: a leading clause with no digits that talks about the address, ending in . : or ।
+_GENERIC_PREFACE = re.compile(r"^([^\d,]{2,60}?)[.:।]\s+")
+_GENERIC_PREFACE_CUE = re.compile(r"(?i)address|pata|पता|முகவரி|ghar|house|मकान")
+_TRIM = " ,.;:-।"
+
+
+def _clean(s: str | None) -> str | None:
+    if s is None:
+        return None
+    s = re.sub(r"\s+", " ", s).strip(_TRIM)
+    return s or None
+
+
+def _strip_one_known(t: str) -> tuple[str, bool]:
+    """Strip one known preface from the start of t. Compared in normalized form (case/nukta
+    insensitive), sliced from the original so the rest keeps the customer's spelling."""
+    for p in lx.longest_first(lx.ADDRESS_PREFACES):
+        # normalize_text may drop a nukta, so the original prefix can be a few chars longer.
+        for k in range(len(p), min(len(t), len(p) + 3) + 1):
+            whole_word = k == len(t) or not (p[-1].isalnum() and t[k].isalnum())
+            if whole_word and normalize_text(t[:k]) == p:
+                return t[k:].strip(), True
+    return t, False
+
+
+def _strip_prefaces(t: str) -> tuple[str, bool]:
+    """Remove known prefaces (they can stack: "The address is wrong." + "It is"), else one generic
+    address clause ("पता बदलना है: ..."). Returns (rest, matched_a_known_preface)."""
+    known = False
+    for _ in range(3):
+        t, hit = _strip_one_known(t)
+        if not hit:
+            break
+        known = True
+    if not known and (m := _GENERIC_PREFACE.match(t)) and _GENERIC_PREFACE_CUE.search(m.group(1)):
+        t = t[m.end() :]
+    return t, known
+
+
+def extract_address(original: str) -> tuple[str | None, str | None, str | None, str | None]:
+    """(line1, landmark, pincode, invalid_pincode) sliced from the customer's own text.
+
+    Steps: strip preface -> cut the pincode out -> split on commas -> the segment with a landmark
+    marker becomes the landmark -> the remaining segments are line1. line1 is only returned if it
+    contains a digit or followed a known preface, so "Sorry, it is 400021" yields pincode only
+    (the PLAN.md §1b trap 5 correction turn) and the core keeps line1/landmark from turn 1.
+    """
+    t = _PHONE.sub(" ", light(original))
+    t, known_preface = _strip_prefaces(t)
+
+    pincode = invalid = None
+    if m := _PIN_AFTER_WORD.search(t):
+        num = m.group(1)
+        pincode, invalid = (num, None) if _VALID_PIN.match(num) else (None, num)
+        t = t[: m.start()] + "," + t[m.end() :]
+    else:
+        valid, bad = extract_pincodes(t)
+        if valid:
+            pincode = valid[-1]
+        elif bad:
+            invalid = bad[-1]
+        target = pincode or invalid
+        if target:
+            idx = t.rfind(target)
+            t = t[:idx] + "," + t[idx + len(target) :]
+
+    segments = [s.strip(_TRIM) for s in re.split(r"[,\n]", t)]
+    segments = [s for s in segments if s]
+    landmark = None
+    rest: list[str] = []
+    for seg in segments:
+        if landmark is None and (m := _LM_SUFFIX.match(seg)):
+            landmark = m.group(1)
+            continue
+        if landmark is None and (m := _LM_PREFIX.search(seg)):
+            landmark = m.group(1)
+            before = seg[: m.start()].strip(_TRIM)
+            if before:
+                rest.append(before)
+            continue
+        rest.append(seg)
+
+    line1 = _clean(", ".join(rest))
+    if line1 and not (known_preface or re.search(r"\d", line1)):
+        line1 = None  # "Sorry", "hai", "it is": conversation filler, not an address
+    return line1, _clean(landmark), pincode, invalid
+
+
+# ---------------- intent ----------------
+_COLLECTING_DATE = {
+    "opening_not_reachable",
+    "opening_future_delivery",
+    "opening_refused_door",
+    "opening_cod_not_ready",
+    "ask_date_and_slot",
+    "ask_slot",
+    "ask_date",
+    "date_out_of_window",
+    "date_sunday_offer",
+    "date_sunday_ask_slot",
+    "ask_what_to_change",
+    "confirm_reattempt",
+}
+_COLLECTING_ADDRESS = {
+    "opening_address_pincode",
+    "opening_address_house",
+    "opening_address_landmark",
+    "ask_full_address",
+    "ask_landmark",
+    "ask_pincode",
+    "pincode_invalid_format",
+    "pincode_unserviceable",
+    "confirm_address",
+}
+_NONE_WORDS = {"no", "none", "nahi", "nahin", "koi nahi", "नहीं", "कोई नहीं", "இல்லை", "no landmark", "nothing"}
+
+
+def _confirm_word(toks: list[str]) -> str | None:
+    """'yes' / 'no' if the message is a bare confirmation, else None."""
+    if not toks:
+        return None
+    vocab = lx.YES | lx.NO | lx.CONFIRM_FILLER
+    has_no = any(t in lx.NO for t in toks)
+    has_yes = any(t in lx.YES for t in toks)
+    if all(t in vocab for t in toks):
+        if has_no:
+            return "no"
+        return "yes" if has_yes else None
+    # "yes go ahead with it", "no wait": the first word decides when nothing else contradicts it.
+    if toks[0] in lx.YES and not has_no:
+        return "yes"
+    if toks[0] in lx.NO and not has_yes:
+        return "no"
+    return None
+
+
+def parse(text: str, conv: ConvState, ctx: NDRContext) -> NLUResult:
+    """Classify one customer message. Intent priority (first match wins):
+
+    1 opt_out    "STOP" / "stop bhejna band karo"; never substring "stop" ("stop wasting my time")
+    2 abuse      "useless idiots", "Pagal ho kya": close politely, before anything transactional
+    3 promise    "Discount do toh le lunga": decline without promising (even if a date is present)
+    4 confirm    only in CONFIRMING; a yes/no WITH new data ("no, make it morning") is a correction
+    5 not_ordered "I never ordered this. Cancel it." (before refuse: both contain "cancel")
+    6 refuse     "Nahi chahiye ab, wapas le jao"
+    7 prepaid    "UPI link bhej do"
+    8 address    address cue / pincode / we asked for an address or landmark
+    9 reschedule date or slot words tied to the delivery ("Aaj match kaun jeeta?" is not)
+    10 off_topic hint words or a question with no delivery cue
+    11 unclear
+    """
+    norm = normalize_text(text)
+    toks = words(norm)
+    lang, _, lang_ok = detect_language(text, conv.lang)
+    base = {"lang": lang if lang_ok else None, "source": "rules"}
+
+    def result(intent: Intent, certain: bool, **kw) -> NLUResult:
+        return NLUResult(intent=intent, confidence="certain" if certain else "uncertain", **base, **kw)
+
+    # 1. opt-out (strict)
+    bare = norm.strip(" .!?,")
+    if bare in lx.OPT_OUT_EXACT or (hit := lx.contains_any(norm, lx.OPT_OUT_PHRASES)):
+        return result(Intent.OPT_OUT, True, spans={"phrase": bare if bare in lx.OPT_OUT_EXACT else hit})
+    # 2-3
+    if hit := lx.contains_any(norm, lx.ABUSE):
+        return result(Intent.ABUSE, True, spans={"phrase": hit})
+    if hit := lx.contains_any(norm, lx.PROMISE_ASK):
+        return result(Intent.PROMISE_ASK, True, spans={"phrase": hit})
+
+    asking = conv.asking or ""
+    expect_pin = asking in {"ask_pincode", "pincode_invalid_format", "pincode_unserviceable"}
+    valid_pins, bad_pins = extract_pincodes(text, expect_pincode=expect_pin)
+    offset, offset_amb = find_day_offset(norm)
+    slot, slot_amb = find_slot(norm)
+    has_date_data = offset is not None or slot is not None or offset_amb or slot_amb
+    landmark_marked = bool(_LM_SUFFIX.search(light(text)) or re.search(r"(?i)\b(?:near|landmark)\s", text))
+    has_new_data = has_date_data or bool(valid_pins or bad_pins) or landmark_marked
+
+    # 4. confirmation (only meaningful when we asked a yes/no question)
+    if conv.state == ConversationState.CONFIRMING and not has_new_data:
+        word = _confirm_word(toks)
+        if word == "yes" and not lx.contains_any(norm, lx.REFUSE):
+            return result(Intent.CONFIRM_YES, True)
+        if word == "no":
+            return result(Intent.CONFIRM_NO, True)
+
+    # 5-7
+    if hit := lx.contains_any(norm, lx.NOT_ORDERED):
+        return result(Intent.NOT_ORDERED, True, spans={"phrase": hit})
+    if hit := lx.contains_any(norm, lx.REFUSE):
+        return result(Intent.REFUSE, True, spans={"phrase": hit})
+    if hit := lx.contains_any(norm, lx.PREPAID):
+        return result(Intent.PREPAID, True, spans={"phrase": hit})
+
+    # 8. address
+    address_cue = lx.contains_any(norm, lx.ADDRESS_CUES)
+    asked_address = asking in _COLLECTING_ADDRESS
+    if address_cue or valid_pins or bad_pins or landmark_marked or (asked_address and not has_date_data):
+        line1, landmark, pincode, invalid = extract_address(text)
+        if invalid is None and bad_pins:
+            invalid = bad_pins[-1]
+        if pincode is None and valid_pins:
+            pincode = valid_pins[-1]
+        if asking == "ask_landmark" and landmark is None and line1 is None and pincode is None:
+            # Answer to "any landmark nearby?": the whole message is the landmark unless it's a "no".
+            cleaned = _clean(light(text))
+            if cleaned and normalize_text(cleaned) not in _NONE_WORDS:
+                landmark = cleaned
+        _, known = _strip_prefaces(light(text))
+        pin_only = line1 is None and landmark is None and (pincode or invalid) and conv.collected.line1
+        certain = bool((known and line1 and (pincode or invalid)) or pin_only)
+        if line1 or landmark or pincode or invalid or asked_address:
+            return result(
+                Intent.ADDRESS,
+                certain,
+                line1=line1,
+                landmark=landmark,
+                pincode=pincode,
+                invalid_pincode=invalid,
+            )
+
+    # 9-10. date/slot vs off-topic. Off-topic hints win only when nothing ties the message to the
+    # delivery: "Aaj match kaun jeeta?" has "aaj" (today) but no slot and no delivery verb.
+    delivery_cue = lx.contains_any(norm, lx.DELIVERY_CUES)
+    off_hint = lx.contains_any(norm, lx.OFF_TOPIC_HINTS)
+    if off_hint and not delivery_cue and slot is None:
+        return result(Intent.OFF_TOPIC, True, spans={"phrase": off_hint})
+
+    collecting_date = asking in _COLLECTING_DATE or conv.pending_action == "reattempt"
+    if has_date_data and (slot is not None or slot_amb or delivery_cue or collecting_date):
+        have_date = offset is not None or conv.collected.date is not None
+        have_slot = slot is not None or conv.collected.slot is not None
+        certain = not offset_amb and not slot_amb and have_date and have_slot
+        return result(Intent.RESCHEDULE, certain, day_offset=offset, slot=slot)
+
+    if "?" in text and not delivery_cue:
+        return result(Intent.OFF_TOPIC, False)
+    return result(Intent.UNCLEAR, False)

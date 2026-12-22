@@ -1,4 +1,5 @@
-"""Run one inbound customer message through pre-filters, extraction, validation, confirm-back and write-back.
+"""Imperative shell around core.step(): load + lock the conversation, run the LLM fallback when the
+rules are uncertain, execute commands (send, CheckPincode, outbox write, hand-off), persist.
 
-TODO(M4): implement per PLAN.md §5 M4. No business logic in Module 0.
+TODO(M4B): implement per PLAN.md §5 M4. The decision logic already lives in core.py (Module 4A).
 """

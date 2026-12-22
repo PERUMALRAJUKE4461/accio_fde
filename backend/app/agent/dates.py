@@ -8,7 +8,7 @@ Every function takes `today` explicitly instead of reading a clock: `today` MUST
 Asia/Kolkata business date (app.clock.today_ist()). Keeping these pure makes the Sunday and
 midnight edge cases trivially table-testable.
 
-TODO(M4): phrase -> date parsing (kal/parso/நாளை…, longest match first) lands here too.
+Phrase -> day offset parsing (kal/parso/நாளை…, longest match first) lives in nlu_rules.py.
 """
 
 from datetime import date, timedelta

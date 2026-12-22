@@ -1,4 +1,4 @@
-"""Hybrid NLU: deterministic lexicon/regex parser first, LLM structured Extraction as fallback.
+"""LLM NLU fallback: masked text -> NLUResult(source='llm'), merged with the rules result.
 
-TODO(M4): implement per PLAN.md §5 M4. No business logic in Module 0.
+TODO(M4B): implement per PLAN.md §1b "Agent NLU strategy". The deterministic parser is nlu_rules.py.
 """

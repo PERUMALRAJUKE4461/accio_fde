@@ -76,3 +76,15 @@ a template filled with validated, TMS-verified data.
 **PII at rest.** Name, phone, address line and the raw NDR are Fernet-encrypted (MultiFernet supports key rotation). Opt-outs match on HMAC(pepper, normalised phone), so "STOP" covers the customer across shipments without storing their number in clear.
 
 **Scheduler.** Each job runs in-process, and each tick first takes `pg_try_advisory_lock(hashtext(job))`. If 2 replicas or 2 workers are running, each tick still runs once.
+
+## Agent core (M4A)
+
+**Functional core, imperative shell.** `step(ctx, conv, event, today) -> (conv', commands)` is a pure reducer in `backend/app/agent/core.py`: no DB, HTTP, LLM, clock or randomness. Events in: `Start`, `CustomerMessage(text, nlu?)`, `PincodeChecked`, `WriteSucceeded`, `WriteFailed(ambiguous?)`, `ReminderDue`, `OperatorTakeover/Handback`. Commands out: `SendReply(template, params, lang)`, `CheckPincode`, `QueueWrite(action, payload)`, `HandOff(reason)`, `RecordEvent`, `RecordOptOut`. The shell (M4B) executes commands and feeds results back as events. Every transition is therefore a table-testable "given state + event, expect state + commands", and all 300 pilot conversations replay in under a second.
+
+**Intent priority** (first match wins): opt-out → abuse → promise ask → yes/no (only while confirming) → not ordered → refuse → prepaid → address → reschedule → off-topic → unclear. Safety-relevant intents go first, so a message that is both abusive and contains a date is closed politely, never rescheduled. "Not ordered" is checked before "refuse" because both contain "cancel".
+
+**Rules may be unsure, never confidently wrong.** The lexicon parser marks a result `certain` only on an explicit, unambiguous hit (one date phrase + one slot, a known address preface, an exact opt-out phrase). Otherwise it returns `uncertain` and M4B asks the LLM. Rules-only results: 300/300 pilot samples correct; on 51 unseen paraphrases, 38 confident and correct, 13 deferred, 0 confidently wrong.
+
+**Traps.** STOP: opt-out only when the whole message is "stop" or an explicit phrase, so "stop wasting my time" is abuse. Dates: phrases match longest first, and each match is blanked so "tomorrow" can't re-match inside "day after tomorrow" (same for நாளை மறுநாள்). Sunday: a Sunday inside the window is moved to Monday and *confirmed*, never written silently; out-of-window requests list the valid dates. Pincodes: phones are removed first; a 5- or 7-digit number after a pincode word or at the end is rejected, never sent to the TMS, and a pincode-only correction keeps line1 and landmark from the earlier turn.
+
+**No-promise templates.** Every reply is a template in en, Hinglish, hi and ta; none contains a promise word (refund, discount, free, off, छूट, இலவசம்…). `no_promise` declines without naming the thing asked for, so M6's outbound guard can block those words with zero exceptions. A write happens only after an explicit "yes", and the "Done!" reply is sent only after the TMS write succeeds.

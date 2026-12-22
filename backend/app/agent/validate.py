@@ -1,4 +1,5 @@
-"""Validate extracted slots against TMS rules (IST date window, no Sunday, slot enum, 6-digit serviceable pincode).
+"""Superseded: date rules live in dates.py, pincode format in nlu_rules.extract_pincodes, and the
+TMS serviceability check is the CheckPincode command handled by the shell.
 
-TODO(M4): implement per PLAN.md §5 M4. No business logic in Module 0.
+TODO(M4B): delete if unused.
 """
