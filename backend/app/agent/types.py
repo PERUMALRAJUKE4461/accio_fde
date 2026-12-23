@@ -32,6 +32,10 @@ class Intent(StrEnum):
     CONFIRM_NO = "confirm_no"
     OFF_TOPIC = "off_topic"
     UNCLEAR = "unclear"
+    # Only produced by the NLU merge (agent/nlu.py): the LLM thinks "stop messaging me" but the
+    # strict rules found no explicit STOP. Opt-out has no confirm step, so the LLM alone may not
+    # trigger it; we ask the customer to send STOP instead.
+    CONFIRM_OPTOUT_NEEDED = "confirm_optout_needed"
 
 
 @dataclass(frozen=True)

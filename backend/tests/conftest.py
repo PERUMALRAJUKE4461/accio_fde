@@ -136,3 +136,59 @@ def ndr_from(row: dict):
     from app.tms.models import NDREvent
 
     return NDREvent.model_validate(row)
+
+
+# ---------------------------------------------------------------- agent runtime (M4B)
+
+from app.testing.fake_llm import FakeLLM  # noqa: E402
+
+
+@pytest.fixture
+def fake_llm() -> FakeLLM:
+    return FakeLLM()
+
+
+@pytest.fixture
+def rt_settings() -> Settings:
+    # High limits: tests drive hundreds of requests from one "IP"; the limiter has its own test.
+    return Settings(
+        enable_eval_hooks=True,
+        ops_password="s3cret",
+        eval_rate_limit_per_min=100_000,
+        chat_rate_limit_per_min=10_000,
+        tms_rate_limit_per_min=100_000,
+    )
+
+
+@pytest.fixture
+async def runtime(engine, session_factory, tms_env, fake_llm, rt_settings):
+    from app.agent.orchestrator import Runtime, make_settlement_handler
+    from app.writeback.executor import register_settlement_handler, unregister_settlement_handler
+
+    rt = Runtime(
+        sf=session_factory, engine=engine, tms=tms_env.factory, llm=fake_llm, settings=rt_settings, clock=tms_env.clock
+    )
+    handler = make_settlement_handler(rt)
+    register_settlement_handler(handler)
+    yield rt
+    unregister_settlement_handler(handler)
+
+
+@pytest.fixture
+async def app_client(runtime, session_factory, tms_env, rt_settings):
+    """httpx client against an app with eval hooks ON, wired to the test runtime."""
+    import httpx
+
+    from app.api.deps import get_runtime
+    from app.db import get_session_factory
+    from app.tms.registry import get_tms_factory
+
+    app = create_app(rt_settings)
+    app.dependency_overrides[get_runtime] = lambda: runtime
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    app.dependency_overrides[get_tms_factory] = lambda: tms_env.factory
+    from app.config import get_settings
+
+    app.dependency_overrides[get_settings] = lambda: rt_settings
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as c:
+        yield c

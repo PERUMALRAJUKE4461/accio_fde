@@ -1,4 +1,6 @@
-"""LLM package: provider interface and cost accounting.
+"""LLM NLU fallback: provider protocol + OpenAI-compatible client (provider.py), cost and daily
+budget (cost.py), versioned prompt + JSON schema (prompts.py).
 
-TODO(M4): implement per PLAN.md §5 M4. No business logic in Module 0.
+The LLM only interprets. It returns structured NLU on masked text. It never writes
+customer-facing text and never triggers a TMS write without the confirm step.
 """

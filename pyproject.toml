@@ -14,8 +14,11 @@ known-first-party = ["app"]
 testpaths = ["backend/tests"]
 pythonpath = ["backend", "."]  # "." makes scripts/ importable as a package in tests
 asyncio_mode = "auto"
-markers = ["network: hits the real TMS sandbox (excluded by default)"]
-addopts = "-m \"not network\""
+markers = [
+    "network: hits the real TMS sandbox (excluded by default)",
+    "llm: may call the real LLM provider (costs money; excluded by default)",
+]
+addopts = "-m \"not network and not llm\""
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff.lint.flake8-bugbear]

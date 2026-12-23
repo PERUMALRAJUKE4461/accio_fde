@@ -1,4 +1,2 @@
-"""Detect explicit opt-out (whole-message STOP or opt-out phrase), NOT any substring "stop".
-
-TODO(M6): implement per PLAN.md §5 M6. No business logic in Module 0.
-"""
+"""Opt-out DETECTION lives in app.agent.nlu_rules (strict STOP / explicit phrases, never the
+substring "stop"); opt-out PERSISTENCE lives in app.writeback.optout. Kept as a pointer only."""

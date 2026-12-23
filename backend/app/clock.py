@@ -8,6 +8,7 @@ business-date decision must go through today_ist(). Tests freeze time with Froze
 import asyncio
 import time
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -75,3 +76,16 @@ def now_ist() -> datetime:
 
 def today_ist() -> date:
     return _clock.today_ist()
+
+
+def in_quiet_hours(at: datetime, start_hour: int = 21, end_hour: int = 8) -> bool:
+    """True if `at` (any tz-aware time) falls in [start, end) in IST; the window may cross midnight.
+
+    21:00 is quiet, 08:00 is not: [21:00, 08:00). Applies to background openings and reminders
+    only; a customer who writes to us at 23:00 still gets an answer.
+    """
+    t = at.astimezone(IST).time()
+    start, end = dtime(start_hour), dtime(end_hour)
+    if start <= end:
+        return start <= t < end
+    return t >= start or t < end

@@ -42,7 +42,17 @@ uv would be faster but adds a tool to explain and install. For one service with 
 | `TMS_BASE_URL` | `https://d2fx6o52qv8n2b.cloudfront.net` | TMS sandbox |
 | `TMS_API_KEY` | – | Our own tenant key (secret) |
 | `TMS_RATE_LIMIT_PER_MIN` | `30` | Per-key TMS limit |
+| `LLM_ENABLED` | `false` | Use the LLM fallback for messages the rules can't read with certainty |
 | `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL` | – | LLM settings (key is secret) |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible `/chat/completions` endpoint |
+| `LLM_TIMEOUT_S` | `8` | Per-call timeout (one retry on 5xx/timeout/bad JSON) |
+| `LLM_PRICE_IN_USD_PER_MTOK` / `LLM_PRICE_OUT_USD_PER_MTOK` | `0.15` / `0.60` | Token prices for the ₹ cost per message |
+| `USD_INR` | `85` | Conversion for cost reporting |
+| `LLM_DAILY_BUDGET_INR` | `300` | Above this (since IST midnight) the LLM is skipped; rules only |
+| `EVAL_SYNC_BUDGET_S` | `25` | Max seconds an eval/chat request spends before replying (`write_pending` if the TMS is slow) |
+| `EVAL_RATE_LIMIT_PER_MIN` / `CHAT_RATE_LIMIT_PER_MIN` | `120` / `30` | Per-IP (eval) and per-chat-token (chat) limits |
+| `QUIET_HOURS_START` / `QUIET_HOURS_END` | `21` / `8` | IST hours when background jobs send nothing |
+| `OPENINGS_INTERVAL_S` / `REMINDER_JOB_INTERVAL_S` | `15` / `60` | Job intervals for openings and reminders |
 | `ENABLE_EVAL_HOOKS` | `false` | Mounts `/api/eval/*` for graders (`true` on live) |
 | `OPS_PASSWORD` | – | Ops console login (secret) |
 | `APP_BASE_URL` | `http://localhost:8000` | Public URL for chat links |
@@ -67,11 +77,27 @@ TEST_DATABASE_URL=postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_test pytest -q
 ```
 
 ## Eval hooks
-With `ENABLE_EVAL_HOOKS=true`:
-- `POST /api/eval/conversations` `{"awb","tms_api_key"}` → `{"conversation_id","messages":[{"text"}]}`
-- `POST /api/eval/conversations/{id}/messages` `{"text"}` → `{"messages":[{"text"}]}` (replies after TMS write-back)
+Mounted only when `ENABLE_EVAL_HOOKS=true` (otherwise both routes are 404). Each call is
+synchronous: the reply comes back only after any TMS write has been confirmed (or after
+`EVAL_SYNC_BUDGET_S`, with an honest "still confirming" message).
 
-Currently stubs returning 501 (implemented in M4).
+```bash
+# Start: we fetch the NDR with YOUR key, create a conversation, return the opening message.
+curl -s -X POST "$APP/api/eval/conversations" -H 'Content-Type: application/json' \
+  -d '{"awb":"DLV123456789","tms_api_key":"<your sandbox key>"}'
+# → {"conversation_id":"6f1c…","messages":[{"text":"Hi! …"}]}
+
+# Customer turn: reply(ies) from the agent.
+curl -s -X POST "$APP/api/eval/conversations/6f1c…/messages" -H 'Content-Type: application/json' \
+  -d '{"text":"kal shaam ko bhej do"}'
+# → {"messages":[{"text":"…"}]}
+```
+
+- The grader's key is used for every TMS call of that conversation (an isolated eval tenant,
+  never polled; our own `TMS_API_KEY` is not used).
+- Starting the same AWB again supersedes the previous conversation and returns a new id.
+- Errors: 422 bad body, 404 unknown AWB / conversation, 401 bad key, 503 TMS unavailable, 429 rate limit.
+- Smoke test a deployment: `python scripts/eval_smoke.py --base-url https://<app>` (prints PASS/FAIL).
 
 ## Deployment
 See [DEPLOY.md](DEPLOY.md).

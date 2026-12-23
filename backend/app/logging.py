@@ -37,13 +37,24 @@ class JsonFormatter(logging.Formatter):
 
 
 class PIIMaskingFilter(logging.Filter):
-    """Placeholder: passes records through unchanged.
+    """Mask phones, emails and pincodes in every record before it is formatted.
 
-    TODO(M6 Safety): mask phone numbers, addresses and pincodes in record.msg/args
-    using app.safety.pii before anything is written to logs.
+    Legal: no customer phone numbers in third-party logs (log drains are third parties). The
+    message, its %-args and the structured `fields` are all masked.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        from app.safety.pii import mask_obj, mask_text  # lazy: app.safety imports app.agent
+
+        if isinstance(record.msg, str):
+            record.msg = mask_text(record.msg)
+        if isinstance(record.args, dict):
+            record.args = mask_obj(record.args)
+        elif isinstance(record.args, tuple):
+            record.args = tuple(mask_text(a) if isinstance(a, str) else a for a in record.args)
+        fields = getattr(record, "fields", None)
+        if isinstance(fields, dict):
+            record.fields = mask_obj(fields)
         return True
 
 
@@ -59,6 +70,9 @@ def configure_logging(level: str = "INFO") -> None:
         logging.getLogger(name).handlers = []
         logging.getLogger(name).propagate = True
     logging.getLogger("uvicorn.access").disabled = True
+    # httpx logs every request URL at INFO; TMS URLs carry AWBs and pincodes, and our own
+    # tms_request log already records each call (masked).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class RequestIdMiddleware:

@@ -16,6 +16,7 @@ from sqlalchemy import or_, select, update
 from app.clock import Clock
 from app.models import Actor, TmsWrite
 from app.timeline.events import record_event
+from app.tms.meter import add_calls, metering
 from app.tms.registry import TMSClientFactory
 from app.writeback.executor import SessionFactory, claim, run_claimed
 from app.writeback.types import WriteStatus
@@ -108,15 +109,17 @@ async def run_outbox_retry(
         try:
             # priority interactive: writes are rare and ARE the business outcome; they deserve
             # the limiter's reserved quota over background polling.
-            outcome = await run_claimed(
-                sf,
-                factory,
-                write,
-                deadline=clock.monotonic() + budget_s,
-                clock=clock,
-                priority="interactive",
-                max_attempts=max_attempts,
-            )
+            with metering() as calls:
+                outcome = await run_claimed(
+                    sf,
+                    factory,
+                    write,
+                    deadline=clock.monotonic() + budget_s,
+                    clock=clock,
+                    priority="interactive",
+                    max_attempts=max_attempts,
+                )
+            await add_calls(sf, write.conversation_id, calls[0])
             settled += outcome.settled
         except Exception:  # noqa: BLE001 - one poisoned row must not stop the batch
             # The row stays in_flight; the stale sweep returns it to pending in 2 minutes.

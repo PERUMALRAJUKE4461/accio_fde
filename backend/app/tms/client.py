@@ -21,6 +21,7 @@ import httpx
 
 from app.agent.dates import SLOTS, is_valid_reattempt_date
 from app.clock import Clock
+from app.tms import meter
 from app.tms.errors import (
     TMSAuthError,
     TMSClientError,
@@ -185,13 +186,14 @@ class TMSClient:
             )
 
         while True:
-            await self.limiter.acquire(priority)
+            acquired = await self.limiter.acquire(priority, deadline=deadline)
             remaining = deadline - self.clock.monotonic()
-            if remaining <= 0:
+            if not acquired or remaining <= 0:
                 raise unavailable("time budget exhausted waiting for rate limiter", budget=True)
 
             sends += 1
             self.metrics.requests += 1
+            meter.count_request()
             started = time.perf_counter()
             status: int | None = None
             resp: httpx.Response | None = None
@@ -347,7 +349,7 @@ class TMSClient:
         )
         return parse_shipment(resp.json())
 
-    async def check_pincode(self, pincode: str) -> PincodeResult:
+    async def check_pincode(self, pincode: str, *, budget_s: float | None = None) -> PincodeResult:
         """Serviceability, cached 1 h (it changes rarely, and each miss costs 1/30 of a minute of quota)."""
         pincode = _check_pincode(pincode)
         now = self.clock.monotonic()
@@ -356,7 +358,7 @@ class TMSClient:
             self.metrics.cache_hits += 1
             return cached[1]
         # probe step_08: unserviceable → 200 {"serviceable": false}; no 404 special case needed.
-        resp = await self._request("GET", f"/v1/pincodes/{pincode}", priority="interactive")
+        resp = await self._request("GET", f"/v1/pincodes/{pincode}", priority="interactive", budget_s=budget_s)
         result = parse_pincode(pincode, resp.json())
         self._pincode_cache[pincode] = (now, result)
         self._pincode_cache.move_to_end(pincode)

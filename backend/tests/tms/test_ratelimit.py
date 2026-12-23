@@ -70,3 +70,14 @@ async def test_registry_independent_and_never_stores_raw_key():
     await b.acquire()  # b's window is untouched
     assert clock.monotonic() == 0.0
     assert all("SECRET" not in k for k in reg._limiters)
+
+
+async def test_acquire_gives_up_when_the_slot_frees_after_the_deadline():
+    clock = FakeClock()
+    lim = SlidingWindowLimiter(
+        limit=2, window=60.0, interactive_reserve=0, monotonic=clock.monotonic, sleep=clock.sleep
+    )
+    assert await lim.acquire() and await lim.acquire()
+    assert await lim.acquire(deadline=clock.monotonic() + 25) is False  # next slot in 60 s
+    assert clock.sleeps == []  # failed fast, no waiting
+    assert await lim.acquire(deadline=clock.monotonic() + 61) is True

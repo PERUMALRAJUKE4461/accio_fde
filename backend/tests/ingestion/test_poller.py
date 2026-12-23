@@ -59,9 +59,9 @@ async def test_poller_uses_background_priority(session_factory, tms_env, tenant)
     seen = []
     orig = limiter.acquire
 
-    async def spy(priority="interactive"):
+    async def spy(priority="interactive", **kw):
         seen.append(priority)
-        await orig(priority)
+        return await orig(priority, **kw)
 
     limiter.acquire = spy
     await poll_tenant(session_factory, tms_env.factory, tenant, settings=S)

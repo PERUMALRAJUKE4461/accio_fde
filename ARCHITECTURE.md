@@ -104,3 +104,48 @@ a template filled with validated, TMS-verified data.
 **Local-first opt-out.** `customer_optouts` commits with the outbox row, so suppression holds while the TMS is down.
 
 **Proof.** The chaos test runs 100 seeds with 25% failures before commit, 25% responses lost after commit and 10% crashes after send. Result: 0 duplicates, 0 local/TMS mismatches, nothing left in_flight, one settlement callback per terminal write.
+
+## Conversation runtime (M4B)
+**Shell vs core.** `agent/core.step()` is pure: state + event → new state + commands. The shell
+(`agent/orchestrator.handle`) loads state, runs NLU, calls `step`, executes the commands (store
+message, timeline event, outbox write, pincode check) and feeds results back until nothing follows
+(max 10 steps, then hand-off). Each step's DB effects commit in one short transaction; network calls
+happen after it.
+
+**One writer per conversation.** `handle` takes a session-level `pg_advisory_lock` on the
+conversation id (dedicated connection, released in `finally`), so two concurrent "Yes" messages,
+a job and a write-settlement callback are serialised. A ContextVar stops the callback re-entering a
+conversation the same task already holds.
+
+**The LLM only interprets.** It returns structured NLU on masked text. It never writes
+customer-facing text and never triggers a TMS write without the confirm step. Rules run first;
+the LLM is called only when they are uncertain, the budget allows and `LLM_ENABLED`.
+
+| Situation | Result |
+|---|---|
+| rules certain | rules (no LLM call) |
+| LLM down / over budget / invalid JSON | rules result |
+| LLM confidence < 0.6 | unclear (core re-asks, then hands off) |
+| LLM says opt-out, rules don't | ask "reply STOP to confirm" |
+| field in both, values differ | field cleared → core asks for it |
+| LLM pincode not in the original text | dropped |
+
+**PII.** Before the LLM call, names, phones, emails, AWBs and digit runs become tokens
+(`[PIN_1]`, `[PHONE_1]`…) and are restored afterwards. Limit: street and landmark words are not
+recognisable as PII, so they reach the LLM as typed. Stored `text_masked` also replaces known
+address spans; the plaintext lives only Fernet-encrypted.
+
+**Guard.** Every outbound reply is rendered from a template, then checked for promise words,
+URLs, money amounts and unknown phone numbers. A failure sends `handoff_ops` instead and logs
+`guard_triggered`.
+
+**Sync budget.** Eval and chat requests answer within `EVAL_SYNC_BUDGET_S` (25 s). If the TMS
+write isn't confirmed in time we reply `write_pending`; the outbox retry job finishes it and the
+settlement callback sends the final message.
+
+**Eval isolation.** Each grader key gets its own EVAL tenant (`poll_enabled=false`); the message
+endpoint only accepts eval conversations, and the openings job skips them.
+
+**Jobs.** `send_openings` (every 15 s, `SKIP LOCKED`) greets NEW conversations; `send_reminders`
+(every 60 s) sends one reminder to customers who never replied, then hands to ops. Both send
+nothing during IST quiet hours (21:00–08:00) and nothing to opted-out phones.

@@ -11,13 +11,14 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
+from app.crypto import decrypt_str
 from app.db import get_session_factory
 from app.ingestion.poller import poll_tenant
-from app.models import Actor, NdrEvent, ShipmentEvent, Tenant, TmsWrite
+from app.models import Actor, Conversation, Message, NdrEvent, ShipmentEvent, Tenant, TmsWrite
 from app.tenants import get_or_create_tenant, tenant_api_key
 from app.timeline.events import get_timeline, record_event
 from app.tms.client import TMSClient
@@ -175,6 +176,54 @@ async def write_stats(sf: async_sessionmaker[AsyncSession] = Depends(get_session
         "verified_ratio": round(counts.get(WriteStatus.VERIFIED, 0) / ok, 3) if ok else None,
         "mean_attempts": round(float(mean_attempts), 2) if mean_attempts is not None else None,
     }
+
+
+@router.get("/conversations/{conversation_id}/messages")
+async def conversation_messages(
+    conversation_id: uuid.UUID, sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory)
+) -> dict:
+    """The operator sees what the customer actually wrote (decrypted). Behind ops auth only;
+    logs and messages.text_masked stay masked. TODO(M6): the console conversation view uses this."""
+    async with sf() as session:
+        if await session.get(Conversation, conversation_id) is None:
+            raise HTTPException(404, "conversation not found")
+        rows = (
+            await session.execute(
+                select(Message).where(Message.conversation_id == conversation_id).order_by(Message.seq)
+            )
+        ).scalars()
+        return {
+            "messages": [
+                {
+                    "id": m.seq,
+                    "sender": m.sender,
+                    "text": decrypt_str(m.text_enc),
+                    "created_at": m.created_at.isoformat(),
+                }
+                for m in rows
+            ]
+        }
+
+
+@router.get("/metrics/tms")
+async def tms_metrics(sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory)) -> dict:
+    """TMS requests per FINISHED conversation (resolved or closed). One API key allows 30/min,
+    so this says how many conversations a key can carry per minute."""
+    calls = Conversation.tms_calls
+    stmt = select(
+        func.count(),
+        func.avg(calls),
+        func.percentile_cont(0.5).within_group(calls),
+        func.percentile_cont(0.95).within_group(calls),
+        func.max(calls),
+    ).where(or_(Conversation.resolved_at.is_not(None), Conversation.closed_at.is_not(None)))
+    async with sf() as session:
+        n, avg, p50, p95, top = (await session.execute(stmt)).one()
+
+    def r(x):
+        return round(float(x), 2) if x is not None else None
+
+    return {"conversations": n, "avg": r(avg), "p50": r(p50), "p95": r(p95), "max": top}
 
 
 @router.post("/writes/{write_id}/retry")

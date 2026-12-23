@@ -67,6 +67,11 @@ def register_settlement_handler(handler: SettlementHandler) -> None:
     _handlers.append(handler)
 
 
+def unregister_settlement_handler(handler: SettlementHandler) -> None:
+    if handler in _handlers:
+        _handlers.remove(handler)
+
+
 def clear_settlement_handlers() -> None:
     _handlers.clear()
 

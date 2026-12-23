@@ -10,18 +10,10 @@ def test_eval_routes_absent_when_flag_off(make_client):
     assert not any(p.startswith("/api/eval") for p in client.get("/openapi.json").json()["paths"])
 
 
-def test_eval_routes_exist_when_flag_on(make_client):
-    client = make_client(enable_eval_hooks=True)
-    r = client.post(URLS[0], json={"awb": "DLV1", "tms_api_key": "k"})
-    assert r.status_code == 501
-    r = client.post(URLS[1], json={"text": "hi"})
-    assert r.status_code == 501
-    assert client.get("/healthz").json()["eval_hooks_enabled"] is True
-
-
-def test_eval_validates_request_body(make_client):
-    client = make_client(enable_eval_hooks=True)
-    assert client.post(URLS[0], json={"awb": "DLV1"}).status_code == 422
+def test_eval_flag_reported_by_healthz(make_client):
+    # Behaviour with the flag on (shapes, 422s, 404s, timing) lives in tests/api/test_eval_hooks.py,
+    # which runs against a real runtime; this client has no DB/runtime behind it.
+    assert make_client(enable_eval_hooks=True).get("/healthz").json()["eval_hooks_enabled"] is True
 
 
 def _schema(spec: dict, ref: dict) -> dict:

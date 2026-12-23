@@ -316,6 +316,26 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hi": "कोई बात नहीं। आप क्या बदलना चाहेंगे?",
         "ta": "பரவாயில்லை. எதை மாற்ற விரும்புகிறீர்கள்?",
     },
+    # ---------------- shell (Module 4B) ----------------
+    "write_pending": {
+        "en": "We're confirming this with the courier. You'll get a message here shortly.",
+        "hinglish": "Hum courier ke saath confirm kar rahe hain. Thodi der mein aapko yahin message milega.",
+        "hi": "हम कूरियर के साथ इसकी पुष्टि कर रहे हैं। थोड़ी देर में आपको यहीं संदेश मिलेगा।",
+        "ta": "இதை கூரியருடன் உறுதிசெய்கிறோம். விரைவில் இங்கே உங்களுக்கு செய்தி வரும்.",
+    },
+    "ask_stop_confirm": {
+        "en": "Reply STOP if you don't want any more messages about this delivery.",
+        "hinglish": "Agar aapko is delivery ke baare mein aur messages nahi chahiye, to STOP likhkar bhejiye.",
+        "hi": "अगर आप इस डिलीवरी के बारे में और संदेश नहीं चाहते, तो STOP लिखकर भेजिए।",
+        "ta": "இந்த டெலிவரி பற்றி மேலும் செய்திகள் வேண்டாம் என்றால் STOP என்று பதில் அனுப்புங்கள்.",
+    },
+    # Sent instead of any agent reply the outbound guard blocks (that would be a template bug).
+    "handoff_ops": {
+        "en": "I've passed this to our delivery team. They'll reply to you here.",
+        "hinglish": "Maine yeh hamari delivery team ko de diya hai. Woh aapko yahin jawab denge.",
+        "hi": "मैंने यह हमारी डिलीवरी टीम को भेज दिया है। वे आपको यहीं जवाब देंगे।",
+        "ta": "இதை எங்கள் டெலிவரி குழுவிடம் அனுப்பியுள்ளேன். அவர்கள் இங்கே உங்களுக்கு பதில் அளிப்பார்கள்.",
+    },
     "human_takeover_notice": {
         "en": "A member of our delivery team will reply to you now.",
         "hinglish": "Ab hamari delivery team ka ek sadasya aapko jawab dega.",

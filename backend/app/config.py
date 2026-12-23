@@ -25,9 +25,32 @@ class Settings(BaseSettings):
     tms_api_key: SecretStr | None = None
     tms_rate_limit_per_min: int = 30
 
-    llm_provider: str = ""
+    # LLM NLU fallback (M4B). Any OpenAI-compatible /chat/completions endpoint. It is only asked
+    # when the rules are unsure, and only ever sees masked text (app.safety.pii).
+    llm_enabled: bool = True
+    llm_provider: str = ""  # informational only (e.g. "openai", "groq"); the protocol is OpenAI-compatible
+    llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: SecretStr | None = None
     llm_model: str = ""
+    llm_timeout_s: float = 8.0
+    llm_price_in_usd_per_mtok: float = 0.15
+    llm_price_out_usd_per_mtok: float = 0.60
+    usd_inr: float = 85.0  # assumed exchange rate for cost reporting (₹ per US$)
+    llm_daily_budget_inr: float = 300.0
+
+    # Synchronous budgets and abuse limits for the HTTP entry points.
+    # handle() calls running at once (each holds 2 DB connections); keep 2x this under the pool
+    # size (db.py: 5 + 5 overflow). Extra customers queue for a slot inside their sync budget.
+    max_concurrent_conversations: int = 4
+    eval_sync_budget_s: float = 25.0
+    eval_rate_limit_per_min: int = 120
+    chat_rate_limit_per_min: int = 30
+
+    # Quiet hours (IST, 24 h clock): background openings/reminders wait; the eval path never does.
+    quiet_hours_start: int = 21
+    quiet_hours_end: int = 8
+    openings_interval_s: int = 15
+    reminder_job_interval_s: int = 60
 
     # Graders' eval endpoints are only mounted when this is explicitly true.
     enable_eval_hooks: bool = False

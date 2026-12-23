@@ -5,11 +5,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from app.agent.jobs import send_openings, send_reminders
+from app.agent.orchestrator import Runtime, build_llm, make_settlement_handler
 from app.api import chat, ops
 from app.api import eval as eval_api
+from app.clock import get_clock
 from app.config import Settings, get_settings
 from app.db import check_db, get_engine, get_sessionmaker
 from app.ingestion import webhook
@@ -17,6 +20,7 @@ from app.ingestion.poller import poll_all_tenants
 from app.logging import RequestIdMiddleware, configure_logging
 from app.scheduler import Scheduler
 from app.tms.registry import TMSClientFactory, get_tms_factory  # noqa: F401 (re-exported)
+from app.writeback.executor import register_settlement_handler, unregister_settlement_handler
 from app.writeback.retry_job import run_outbox_retry
 
 log = logging.getLogger(__name__)
@@ -32,6 +36,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         factory = TMSClientFactory(settings)
         app.state.tms_factory = factory
         app.state.scheduler = None
+        runtime = Runtime(
+            sf=get_sessionmaker(),
+            engine=get_engine(),
+            tms=factory,
+            llm=build_llm(settings),
+            settings=settings,
+            clock=get_clock(),
+        )
+        app.state.runtime = runtime
+        # h. Writes that settle later (retry job) post the final message into the conversation.
+        on_settled = make_settlement_handler(runtime)
+        register_settlement_handler(on_settled)
         if settings.enable_scheduler:
             sched = Scheduler(get_engine())
             sched.register(
@@ -40,8 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 lambda: poll_all_tenants(get_sessionmaker(), factory, settings),
                 jitter_s=10,
             )
-            # TODO(M4): sched.register("send_openings", 15, ...)
-            # TODO(M4): sched.register("reminders", 60, ...)
+            sched.register("send_openings", settings.openings_interval_s, lambda: send_openings(runtime), jitter_s=3)
+            sched.register("reminders", settings.reminder_job_interval_s, lambda: send_reminders(runtime), jitter_s=5)
             sched.register(
                 "outbox_retry",
                 30,
@@ -55,10 +71,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if app.state.scheduler is not None:
                 await app.state.scheduler.stop()
+            unregister_settlement_handler(on_settled)
             await factory.aclose()
 
     app = FastAPI(title="Dellivery NDR Rescue", version=settings.app_version, lifespan=lifespan)
     app.add_middleware(RequestIdMiddleware)
+
+    @app.exception_handler(Exception)
+    async def json_500(request: Request, exc: Exception) -> JSONResponse:
+        # Always JSON (the graders' client parses it), never a traceback or customer data.
+        log.exception("unhandled_error", extra={"fields": {"path": request.url.path}})
+        return JSONResponse({"detail": "internal error"}, status_code=500)
 
     @app.get("/healthz")
     async def healthz(db_ok: bool = Depends(check_db)) -> JSONResponse:

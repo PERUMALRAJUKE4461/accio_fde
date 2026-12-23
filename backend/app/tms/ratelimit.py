@@ -56,8 +56,12 @@ class SlidingWindowLimiter:
         # Need the window count to drop below cap: wait until that many oldest entries expire.
         return self._sent[len(self._sent) - cap] + self.window - now
 
-    async def acquire(self, priority: Priority = "interactive") -> None:
-        """Wait until a request may be sent, then record it."""
+    async def acquire(self, priority: Priority = "interactive", *, deadline: float | None = None) -> bool:
+        """Wait until a request may be sent, then record it (True).
+
+        deadline (monotonic): give up at once (False) if the slot would only free up after it,
+        instead of sleeping up to a full window while a customer waits for a reply.
+        """
         while True:
             # The lock makes check-and-record atomic; we sleep OUTSIDE it so others can proceed.
             async with self._lock:
@@ -65,7 +69,9 @@ class SlidingWindowLimiter:
                 wait = self._wait_time(now, priority)
                 if wait <= 0:
                     self._sent.append(now)
-                    return
+                    return True
+                if deadline is not None and now + wait > deadline:
+                    return False
             await self._sleep(wait)
 
     def penalize(self, retry_after_seconds: float) -> None:

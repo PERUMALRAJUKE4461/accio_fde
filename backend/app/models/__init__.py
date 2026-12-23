@@ -228,6 +228,11 @@ class Conversation(Base):
     script: Mapped[str | None] = mapped_column(String(16))
     mode: Mapped[str] = mapped_column(String(10), nullable=False, server_default=text("'agent'"))
     collected: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    # The agent's full state (ConvState) as encrypted JSON: it holds the customer's address.
+    # `collected` above is the masked copy for the console.
+    collected_enc: Mapped[str | None] = mapped_column(Text)
+    # TMS requests this conversation has cost (app.tms.meter); the per-key limit is 30/min.
+    tms_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
     outcome_type: Mapped[str | None] = mapped_column(String(32))
     outcome_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     off_topic_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
@@ -265,6 +270,8 @@ class Message(Base):
     llm_tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     llm_cost_inr: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False, server_default=text("0"))
     created_at: Mapped[datetime] = _created()
+    # Insertion order: several replies in one turn share a timestamp (and tests freeze the clock).
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
 
 
 class TmsWrite(Base):

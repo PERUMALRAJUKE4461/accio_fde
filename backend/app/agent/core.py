@@ -12,6 +12,7 @@ Behaviour table
 | message, CLOSED_ABUSE/... | RecordEvent + HandOff once, no reply                  | same                  |
 | opt_out                   | QueueWrite(opt_out), RecordOptOut, optout_ack         | OPTED_OUT             |
 | abuse                     | abuse_close(ops_contact), HandOff(abuse); NO write    | CLOSED_ABUSE          |
+| confirm_optout_needed     | ask_stop_confirm (LLM-only opt-out: ask for STOP)     | same                  |
 | promise_ask               | no_promise                                            | COLLECTING (or same)  |
 | off_topic                 | redirect (x2), then HandOff                           | same / HUMAN          |
 | not_ordered / refuse      | confirm_rto(_not_ordered)                             | CONFIRMING            |
@@ -264,6 +265,9 @@ def _route(ctx: NDRContext, conv: ConvState, nlu: NLUResult, today: date) -> Ste
                 RecordEvent("closed", {"reason": "abuse"}),
             ],
         )
+
+    if i == Intent.CONFIRM_OPTOUT_NEEDED:
+        return StepResult(conv, [_reply(conv, "ask_stop_confirm", {})])
 
     if conv.state == S.WRITING:
         # A write is in flight; the done_* message will follow its result. Don't start a new flow.
