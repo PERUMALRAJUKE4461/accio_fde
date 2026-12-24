@@ -12,3 +12,8 @@ __pycache__/
 .env.probe
 data/probe/
 .hypothesis/
+
+# Playwright output
+frontend/test-results/
+frontend/playwright-report/
+.flake/

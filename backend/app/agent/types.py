@@ -142,12 +142,12 @@ class ReminderDue:
 
 @dataclass(frozen=True)
 class OperatorTakeover:
-    pass
+    operator: str = "ops"  # who took over (console X-Operator-Name): every human action is attributable
 
 
 @dataclass(frozen=True)
 class OperatorHandback:
-    pass
+    operator: str = "ops"
 
 
 Event = (

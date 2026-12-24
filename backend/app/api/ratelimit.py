@@ -13,17 +13,22 @@ from fastapi import HTTPException
 
 
 class KeyedRateLimiter:
-    def __init__(self, per_minute: int) -> None:
+    """At most `per_minute` hits per key in any `window_s` seconds (default: one minute; the demo
+    entry uses an hour, so `per_minute` then means "per window")."""
+
+    def __init__(self, per_minute: int, window_s: float = 60.0) -> None:
         self.per_minute = per_minute
+        self.window_s = window_s
         self._hits: dict[str, deque[float]] = {}
 
     def check(self, key: str) -> None:
         now = time.monotonic()
         hits = self._hits.setdefault(key, deque())
-        while hits and hits[0] <= now - 60:
+        while hits and hits[0] <= now - self.window_s:
             hits.popleft()
         if len(hits) >= self.per_minute:
-            raise HTTPException(429, "rate limit exceeded, retry in a minute", headers={"Retry-After": "60"})
+            retry = max(1, int(hits[0] + self.window_s - now))
+            raise HTTPException(429, "rate limit exceeded, retry later", headers={"Retry-After": str(retry)})
         hits.append(now)
         if len(self._hits) > 10_000:  # bound memory: drop idle keys
             for k in [k for k, v in self._hits.items() if not v]:

@@ -149,3 +149,19 @@ endpoint only accepts eval conversations, and the openings job skips them.
 **Jobs.** `send_openings` (every 15 s, `SKIP LOCKED`) greets NEW conversations; `send_reminders`
 (every 60 s) sends one reminder to customers who never replied, then hands to ops. Both send
 nothing during IST quiet hours (21:00–08:00) and nothing to opted-out phones.
+
+## Ops console & channel (M6)
+**Auth.** `/api/ops/login` checks `OPS_PASSWORD` (constant-time; 10/min per IP) and sets an itsdangerous-signed `ops_session` cookie (httpOnly, SameSite=Strict, Secure on https, 12 h). `require_ops` also accepts HTTP Basic for scripts. **CSRF:** a cookie-authenticated POST must carry `X-Requested-With: dellivery-console`. A cross-site form cannot set that header, and SameSite=Strict is the second layer. `X-Operator-Name` (≤40 chars) attributes every operator event.
+
+**Live updates without websockets.** The inbox polls `GET /conversations?updated_since=` every 3 s and merges rows by id. `updated_at` is the writing transaction's *start* time, so a long transaction can commit a row "in the past". The client therefore asks from the previous `server_time` minus 5 s. Overlap is harmless because merging is by id. The detail view polls every 2 s, and the TMS timeline is cached for 60 s so polling cannot eat the 30/min key budget.
+
+**Takeover** is the same `handle()` path as a customer message (`OperatorTakeover` / `OperatorHandback` events under the per-conversation lock). Mode `human` silences the agent and its jobs. Handback sends nothing; the agent answers the next customer message.
+
+**Operator messages** go through the agent's outbound guard (no refunds, discounts, links or PII). A block returns 422 with reasons and still records `guard_triggered`. Opted-out conversations return 409.
+
+**Operator actions** reuse the agent's validation (valid dates with the Sunday rule, slot, pincode regex and serviceability) and the same outbox (`enqueue_write` → `execute_write`: stable Idempotency-Key, read-back verify). Ops cannot bypass what the agent may not do.
+
+**Metrics** (`app/metrics/queries.py`) are plain SQL with a written definition per metric. *Rescued* = resolved with a successful re-attempt, address or prepaid write. Rescued ≠ delivered, so `est_rto_cost_avoided` is an upper bound (₹150–200 × rescued). Eval traffic is excluded by default.
+
+**Demo entry.** `POST /api/demo/start` (behind `ENABLE_DEMO`; 5/h per IP; daily cap) creates a sandbox NDR with our key and ingests it through the normal webhook path. It returns a 503 with a friendly message if the TMS is down.
+

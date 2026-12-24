@@ -1,16 +1,34 @@
 # Dellivery NDR Rescue
 
+## Live demo
+- **App:** TODO(deploy): `https://<app>.up.railway.app` (health `/healthz`)
+- **Ops console:** `/console`. The password is shared privately with graders (`OPS_PASSWORD`); enter any name, which is shown on actions you take.
+- **Try as a customer:** on `/`, pick a failure reason and a language, then **Start chat**. This creates a real sandbox NDR with our TMS key and opens the WhatsApp-style chat. Limits: 5 per hour per IP, a daily cap, and a friendly error if the TMS is down.
+
+Things to type (any script works, and the agent replies in yours):
+
+| Language | Re-attempt | Address fix | Edge cases |
+|---|---|---|---|
+| English | `Deliver day after tomorrow evening` | `New address: House 14, MG Road, near City Mall, 411021` | `stop wasting my time` (abuse, *not* opt-out) · `STOP` (opt-out) |
+| Hinglish | `parso subah theek hai` | `Flat 302, Sector 21, metro station ke paas, 560038` | `Sorry, 411021 hai` (pincode-only correction) |
+| Hindi | `कल शाम को भेज दो` | `मकान 7, गांधी नगर, मंदिर के पास, पिनकोड 302001` | `संदेश मत भेजो` (opt-out) |
+| Tamil | `நாளை மறுநாள் காலை` | `வீடு 12, பெரிய தெரு, கோவில் அருகில், 600017` | `5 digit pin 60001` → asked again |
+
+**Grader walkthrough (about 5 minutes):**
+1. Open `/`, choose *Courier couldn't reach me* + *Hinglish*, then **Start chat**. Reply `parso subah`, then `haan`. You get a confirmation with the date. A Sunday is skipped and Monday is offered.
+2. In a second tab, open `/console` and sign in. The new conversation appears at the top within about 3 s without a reload. Status chips show state, mode and language.
+3. Open it. On the right you see the transcript with template ids, masked contact (**Reveal** is audited), the collected slots, the TMS writes (idempotency-key prefix, attempts, verified-by-read-back) and the merged local + TMS timeline.
+4. Click **Take over**. The agent stops and the composer unlocks. Send a message; it appears in the customer tab. Then try `We will refund you` and it is blocked by the same guard the agent uses, with your draft kept.
+5. Under **Operator actions**, pick a re-attempt date (only TMS-valid dates are offered) and click **Review & write**. The confirm dialog shows the exact `POST /v1/shipments/{awb}/reattempt` payload. Write it and watch it settle on the **Writes** page.
+6. Open **Metrics**: funnel, rescue % by language, reason and brand, SLA, and LLM ₹ per rescue against the ₹10 ceiling. Hover any ⓘ for the definition. *Rescued ≠ delivered:* the RTO-cost figure is an upper bound.
+
+Screenshots: [docs/screenshots/](docs/screenshots/).
+
 ## Overview
 An agent that reaches customers after a failed COD delivery (NDR) over chat in English, Hinglish, Hindi
 and Tamil, fixes what can be fixed (re-attempt slot, address, pay online, return, opt-out), and
 writes the outcome back to Dellivery's TMS with idempotent, verified writes. Ops can watch and take over
-any conversation. *Status: Module 0 (skeleton).*
-
-## Live link
-TODO: `https://<app>.up.railway.app` (health: `/healthz`, console: `/console`)
-
-## Demo credentials
-TODO: ops console password is shared privately (set via `OPS_PASSWORD`).
+any conversation.
 
 ## Architecture
 See [ARCHITECTURE.md](ARCHITECTURE.md). Core principle: *the LLM understands and phrases; deterministic code decides and acts.*
@@ -35,6 +53,16 @@ cd frontend && npm install && npm run dev            # http://localhost:5173 (pr
 Exact pins in `requirements.txt` give reproducible installs, and the build is plain `pip install`.
 uv would be faster but adds a tool to explain and install. For one service with ~10 deps, speed isn't the bottleneck.
 
+### Seeding demo data (order matters)
+```bash
+# 1. Primary tenant + webhook + NDRs (greets customers). Needs TMS_API_KEY and DATABASE_URL.
+python scripts/seed_demo.py --max-new 25
+# 2. Bring them to life over HTTP: plays customers through the public chat API (pilot-pack
+#    customer_turns), leaves some unanswered, takes 2 over as "Seed Ops" and writes one re-attempt.
+OPS_PASSWORD=... python scripts/seed_conversations.py --base-url http://localhost:8000
+```
+Step 2 only uses untouched GREETED conversations created by step 1. Re-running it picks fresh ones, or prints "nothing to do".
+
 ## Environment variables
 | Variable | Default | Purpose |
 |---|---|---|
@@ -55,6 +83,10 @@ uv would be faster but adds a tool to explain and install. For one service with 
 | `OPENINGS_INTERVAL_S` / `REMINDER_JOB_INTERVAL_S` | `15` / `60` | Job intervals for openings and reminders |
 | `ENABLE_EVAL_HOOKS` | `false` | Mounts `/api/eval/*` for graders (`true` on live) |
 | `OPS_PASSWORD` | – | Ops console login (secret) |
+| `APP_SECRET_KEY` | – | Signs the ops session cookie (secret); login returns 503 without it |
+| `OPS_SESSION_HOURS` | `12` | Ops session lifetime |
+| `ENABLE_DEMO` | `false` | Mounts `POST /api/demo/start` ("Try as a customer") |
+| `DEMO_PER_IP_PER_HOUR` / `DEMO_MAX_PER_DAY` | `5` / `200` | Demo abuse limits (per IP; global per IST day) |
 | `APP_BASE_URL` | `http://localhost:8000` | Public URL for chat links |
 | `APP_VERSION` | `0.1.0` | Reported by `/healthz` |
 | `APP_ENCRYPTION_KEY` | – | Fernet key(s) for PII at rest (secret; comma-separated for rotation) |
@@ -100,4 +132,18 @@ curl -s -X POST "$APP/api/eval/conversations/6f1c…/messages" -H 'Content-Type:
 - Smoke test a deployment: `python scripts/eval_smoke.py --base-url https://<app>` (prints PASS/FAIL).
 
 ## Deployment
-See [DEPLOY.md](DEPLOY.md).
+See [DEPLOY.md](DEPLOY.md). **Required on the live deploy:**
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | managed Postgres URL |
+| `TMS_API_KEY` | our tenant key |
+| `APP_ENCRYPTION_KEY`, `PHONE_HASH_PEPPER` | generated secrets (never reuse local ones) |
+| `OPS_PASSWORD` | console password, shared privately with graders |
+| `APP_SECRET_KEY` | long random string (cookie signing); without it login returns 503 |
+| `APP_BASE_URL` | the public `https://…` URL (chat links + webhook registration) |
+| `ENABLE_EVAL_HOOKS` | `true` |
+| `ENABLE_DEMO` | `true` ("Try as a customer") |
+| `LLM_ENABLED`, `LLM_API_KEY` (+ `LLM_MODEL`) | optional: the rules-only agent works without them |
+
+Then run the two seed scripts above against the live `DATABASE_URL` and URL.

@@ -17,6 +17,8 @@ import json
 import logging
 import uuid
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
@@ -57,6 +59,7 @@ from app.models import (
     Actor,
     BrandConfig,
     Conversation,
+    ConvMode,
     Direction,
     Message,
     NdrEvent,
@@ -65,6 +68,7 @@ from app.models import (
     Tenant,
     TmsWrite,
 )
+from app.models import ConvState as DbState  # the stored states (the agent's ConvState is its own)
 from app.safety.guard import check_outbound
 from app.safety.pii import mask_for_storage, numbers_in
 from app.tenants import tenant_api_key
@@ -72,7 +76,7 @@ from app.timeline.events import record_event
 from app.tms import meter
 from app.tms.errors import TMSError
 from app.tms.registry import TMSClientFactory
-from app.writeback.executor import execute_write
+from app.writeback.executor import execute_write, operator_of_write
 from app.writeback.optout import is_opted_out, record_optout
 from app.writeback.outbox import enqueue_write
 from app.writeback.types import WriteOutcome
@@ -227,26 +231,43 @@ async def handle(
     """
     # i. ONE deadline for the whole call; every TMS/LLM call gets what is left of it.
     deadline = rt.clock.monotonic() + sync_budget_s
-    key = f"conv:{conversation_id}"
-    # a. Per-conversation serialisation. Two messages from the same customer must not interleave
-    # (both would read the same state and one update would be lost). A session-level advisory
-    # lock on a dedicated connection, NOT a row lock: the row is only locked inside short
-    # transactions, never across the LLM/TMS calls below.
-    async with rt.slots, rt.engine.connect() as lock_conn:
-        lock_conn = await lock_conn.execution_options(isolation_level="AUTOCOMMIT")
-        await lock_conn.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": key})
-        token = _IN_HANDLE.set(_IN_HANDLE.get() | {conversation_id})
+    async with conversation_lock(rt, conversation_id):
         pending_outer = meter.outer_count()  # e.g. the retry job's write call that led here
+        calls = [0]
         try:
             with meter.metering() as calls:
                 return await _handle_locked(rt, conversation_id, event, deadline, source)
         finally:
+            await asyncio.shield(save_tms_calls(rt, conversation_id, calls[0], pending_outer))
+
+
+@asynccontextmanager
+async def conversation_lock(rt: Runtime, conversation_id: uuid.UUID) -> AsyncIterator[None]:
+    """a. Per-conversation serialisation, for handle() AND console operator actions.
+
+    Two events for one conversation must not interleave (both would read the same state and one
+    update would be lost). A session-level advisory lock on a dedicated connection, NOT a row
+    lock: the row is only locked inside short transactions, never across LLM/TMS calls.
+    Inside, a write that settles is NOT re-dispatched to handle() by the settlement callback
+    (_IN_HANDLE): whoever holds the lock deals with the result itself.
+    """
+    key = f"conv:{conversation_id}"
+    async with rt.slots, rt.engine.connect() as lock_conn:
+        lock_conn = await lock_conn.execution_options(isolation_level="AUTOCOMMIT")
+        await lock_conn.execute(text("SELECT pg_advisory_lock(hashtext(:k))"), {"k": key})
+        token = _IN_HANDLE.set(_IN_HANDLE.get() | {conversation_id})
+        try:
+            yield
+        finally:
             _IN_HANDLE.reset(token)
-            await asyncio.shield(_save_tms_calls(rt, conversation_id, calls[0], pending_outer))
             await asyncio.shield(lock_conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), {"k": key}))
 
 
-async def _save_tms_calls(rt: Runtime, conversation_id: uuid.UUID, n: int, pending_outer: int) -> None:
+# Core emits these for operator events; the actor on the timeline is the human, not the agent.
+_OPERATOR_EVENTS = {"human_takeover", "human_handback"}
+
+
+async def save_tms_calls(rt: Runtime, conversation_id: uuid.UUID, n: int, pending_outer: int) -> None:
     """Add this call's TMS requests; on reaching a terminal state, record the total once."""
     await meter.add_calls(rt.sf, conversation_id, n)
     async with rt.sf() as s, s.begin():
@@ -403,6 +424,7 @@ def _message(
     lang: str | None,
     now: datetime,
     known_spans: tuple[str | None, ...] = (),
+    template_id: str | None = None,
 ) -> Message:
     return Message(
         conversation_id=L.conv_id,
@@ -411,6 +433,7 @@ def _message(
         text_enc=encrypt_str(body),
         text_masked=mask_for_storage(body, customer_name=L.customer_name, awb=L.ctx.awb, known_spans=known_spans),
         lang=lang,
+        template_id=template_id,
         created_at=now,
     )
 
@@ -506,6 +529,7 @@ async def _apply(
                             lang=cmd.lang,
                             now=now,
                             known_spans=(c.line1, c.landmark),
+                            template_id=template_id,
                         )
                     )
                     record_event(s, **base, type="message_out", actor=Actor.AGENT, data={"template": template_id})
@@ -514,7 +538,8 @@ async def _apply(
                     replies.append(body)
                 case RecordEvent():
                     data = {**cmd.data, **nlu_meta} if cmd.type == "outcome_extracted" else cmd.data
-                    record_event(s, **base, type=cmd.type, actor=Actor.AGENT, data=data)
+                    actor = Actor.OPERATOR if cmd.type in _OPERATOR_EVENTS else Actor.AGENT
+                    record_event(s, **base, type=cmd.type, actor=actor, data=data)
                 case RecordOptOut():
                     await record_optout(s, tenant=L.tenant, conversation=row, ndr_event=L.ndr, clock=rt.clock)
                 case QueueWrite():
@@ -585,12 +610,51 @@ async def _check_pincode(rt: Runtime, L: Loaded, pincode: str, deadline: float) 
 # ---------------------------------------------------------------- h. settlement callback
 
 
+async def finish_operator_write(rt: Runtime, conversation_id: uuid.UUID, action: str, operator: str, ok: bool) -> None:
+    """Apply a settled OPERATOR write to the conversation. Caller holds conversation_lock.
+
+    Used by the console (write settled within the request) and by the settlement callback (it
+    settled later, via the retry job). Deliberately NOT routed through core.step():
+      - mode stays human: the operator still owns the conversation;
+      - no customer message: the operator decides what to tell the customer (a canned "Done!"
+        from the agent in the middle of a human conversation would contradict or duplicate them).
+    """
+    now = rt.clock.now_utc()
+    async with rt.sf() as s, s.begin():
+        row = await s.get(Conversation, conversation_id, with_for_update=True)
+        if row is None:
+            return
+        silent = row.state in (DbState.OPTED_OUT, DbState.SUPPRESSED)
+        if not ok:
+            # Stay with the human; the failed write shows as attention reason write_failed.
+            if not silent:
+                row.state, row.mode = DbState.HUMAN.value, ConvMode.HUMAN.value
+            return
+        row.outcome_type = action
+        if action == "rto":
+            row.state, row.closed_at = DbState.CLOSED_REFUSED.value, row.closed_at or now
+        else:
+            row.state, row.resolved_at = DbState.RESOLVED.value, row.resolved_at or now
+        record_event(
+            s, tenant_id=row.tenant_id, awb=row.awb, conversation_id=row.id, type="closed",
+            actor=Actor.OPERATOR, data={"outcome": action, "operator": operator},
+        )  # fmt: skip
+
+
 def make_settlement_handler(rt: Runtime):
     """Registered at startup: a write that settles later (retry job) posts the final message."""
 
     async def on_write_settled(write: TmsWrite, outcome: WriteOutcome) -> None:
         if write.conversation_id is None or write.conversation_id in _IN_HANDLE.get():
             return  # the handle() that started this write feeds the result to core itself
+        async with rt.sf() as s:
+            operator = await operator_of_write(s, write.id)
+        if operator is not None:
+            async with conversation_lock(rt, write.conversation_id):
+                await finish_operator_write(rt, write.conversation_id, write.action, operator, outcome.ok)
+            # outer_count: the retry job's calls for this write are saved by the job after we return.
+            await save_tms_calls(rt, write.conversation_id, 0, meter.outer_count())
+            return
         event = WriteSucceeded(write.action) if outcome.ok else WriteFailed(write.action, False, outcome.error or "")
         if outcome.ok:
             async with rt.sf() as s, s.begin():

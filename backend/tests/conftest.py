@@ -154,6 +154,7 @@ def rt_settings() -> Settings:
     return Settings(
         enable_eval_hooks=True,
         ops_password="s3cret",
+        app_secret_key="test-session-secret",
         eval_rate_limit_per_min=100_000,
         chat_rate_limit_per_min=10_000,
         tms_rate_limit_per_min=100_000,
@@ -192,3 +193,39 @@ async def app_client(runtime, session_factory, tms_env, rt_settings):
     app.dependency_overrides[get_settings] = lambda: rt_settings
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as c:
         yield c
+
+
+# ---------------------------------------------------------------- one pytest session per test DB
+# Tests TRUNCATE shared tables, so two sessions on one database corrupt each other (deadlocks,
+# "conversation not found"). A session-level advisory lock on a dedicated connection, held for the
+# whole run, makes a second session fail fast instead of producing bogus failures.
+
+import asyncio as _asyncio  # noqa: E402
+
+import asyncpg as _asyncpg  # noqa: E402
+
+_TEST_DB_LOCK_ID = 727_001  # arbitrary, fixed: only pytest sessions take it
+_lock_state: dict = {}
+
+
+def pytest_sessionstart(session):
+    url = os.getenv("TEST_DATABASE_URL")
+    if os.getenv("RUN_DB_TESTS") != "1" or not url:
+        return
+    loop = _asyncio.new_event_loop()  # its own loop: the lock connection must outlive every test's loop
+    conn = loop.run_until_complete(_asyncpg.connect(url.replace("postgresql+asyncpg://", "postgresql://", 1)))
+    if not loop.run_until_complete(conn.fetchval("SELECT pg_try_advisory_lock($1)", _TEST_DB_LOCK_ID)):
+        loop.run_until_complete(conn.close())
+        loop.close()
+        raise pytest.UsageError(
+            "Another pytest session is using TEST_DATABASE_URL — run sequentially or use a different database."
+        )
+    _lock_state.update(loop=loop, conn=conn)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if conn := _lock_state.pop("conn", None):
+        loop = _lock_state.pop("loop")
+        loop.run_until_complete(conn.execute("SELECT pg_advisory_unlock($1)", _TEST_DB_LOCK_ID))
+        loop.run_until_complete(conn.close())
+        loop.close()

@@ -1,0 +1,101 @@
+"""Public "Try as a customer" entry (POST /api/demo/start), mounted only with ENABLE_DEMO=true.
+
+It creates a fresh sandbox NDR in OUR primary tenant, so the demo conversation shows up in the
+ops console like any real one (graders can watch their own test arrive live), then opens the
+chat. No auth: it is rate limited per IP and capped per day instead, because each demo costs
+a few TMS calls on our key and maybe an LLM call.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import func, select
+
+from app.agent.orchestrator import Runtime, handle
+from app.agent.types import Start
+from app.api.deps import get_runtime
+from app.api.ratelimit import KeyedRateLimiter
+from app.clock import IST
+from app.ingestion.service import ingest_ndr
+from app.models import Actor, Conversation, ConvState, NdrEvent, ReceivedVia, ShipmentEvent, Tenant
+from app.tenants import tenant_api_key
+from app.timeline.events import record_event
+from app.tms.errors import TMSError
+from app.tms.models import NDREvent
+
+router = APIRouter(prefix="/api/demo", tags=["demo"])
+_limiter: KeyedRateLimiter | None = None
+
+DEMO_REASONS = (
+    "CUSTOMER_NOT_REACHABLE",
+    "ADDRESS_ISSUE",
+    "FUTURE_DELIVERY_REQUESTED",
+    "CUSTOMER_REFUSED",
+    "COD_NOT_READY",
+)
+
+
+class DemoStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason_code: Literal[DEMO_REASONS]  # type: ignore[valid-type]
+    language: Literal["en", "hi", "hinglish", "ta"]
+
+
+def _ip_limit(request: Request, rt: Runtime = Depends(get_runtime)) -> None:
+    global _limiter
+    per_hour = rt.settings.demo_per_ip_per_hour
+    if _limiter is None or _limiter.per_minute != per_hour:
+        _limiter = KeyedRateLimiter(per_hour, window_s=3600)
+    _limiter.check(request.client.host if request.client else "unknown")
+
+
+@router.post("/start", dependencies=[Depends(_ip_limit)])
+async def start_demo(body: DemoStart, rt: Runtime = Depends(get_runtime)) -> dict:
+    midnight = datetime.combine(rt.clock.today_ist(), datetime.min.time(), tzinfo=IST)
+    async with rt.sf() as s:
+        tenant = (await s.execute(select(Tenant).where(Tenant.is_primary))).scalar()
+        started_today = (
+            await s.execute(
+                select(func.count())
+                .select_from(ShipmentEvent)
+                .where(ShipmentEvent.type == "demo_started", ShipmentEvent.created_at >= midnight)
+            )
+        ).scalar_one()
+    if tenant is None:
+        raise HTTPException(503, "The demo isn't set up yet (no primary tenant). Please try again later.")
+    if started_today >= rt.settings.demo_max_per_day:
+        raise HTTPException(503, "Today's demo limit has been reached. Please try again tomorrow.")
+
+    try:
+        raw = await rt.tms.get(tenant_api_key(tenant)).create_sandbox_ndr(
+            body.reason_code, body.language, "Demo Customer"
+        )
+        ndr = NDREvent.model_validate(raw)
+    except (TMSError, ValueError) as exc:
+        raise HTTPException(503, "The courier system is busy right now. Please try again in a minute.") from exc
+
+    async with rt.sf() as s:
+        await ingest_ndr(s, tenant, ndr, ReceivedVia.SEED)
+    async with rt.sf() as s, s.begin():
+        conv = (
+            await s.execute(
+                select(Conversation)
+                .join(NdrEvent, NdrEvent.id == Conversation.ndr_event_id)
+                .where(NdrEvent.tenant_id == tenant.id, NdrEvent.tms_ndr_id == ndr.ndr_id)
+                .order_by(Conversation.created_at.desc())
+            )
+        ).scalar()
+        if conv is None:  # e.g. the sandbox brand is outside PILOT_BRANDS
+            raise HTTPException(503, "This demo shipment couldn't start a conversation. Please try another reason.")
+        record_event(
+            s, tenant_id=tenant.id, awb=conv.awb, conversation_id=conv.id, type="demo_started",
+            actor=Actor.SYSTEM, data={"reason_code": body.reason_code, "language": body.language},
+        )  # fmt: skip
+    if conv.state == ConvState.NEW.value:
+        # The visitor is waiting for the opening now: quiet hours are for unsolicited messages.
+        await handle(rt, conv.id, Start(), sync_budget_s=rt.settings.eval_sync_budget_s, source="demo")
+    return {"chat_url": f"/chat/{conv.chat_token}", "conversation_id": str(conv.id)}

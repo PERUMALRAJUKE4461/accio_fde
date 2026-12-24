@@ -47,6 +47,9 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "llm_unavailable",
         "conversation_superseded",
         "tms_calls_total",
+        "pii_revealed",
+        "operator_action",
+        "demo_started",
     }
 )
 

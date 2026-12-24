@@ -228,7 +228,8 @@ ADDRESS_PREFACES: list[str] = [
 LANDMARK_PREFIX: list[str] = ["landmark:", "landmark", "near", "opp", "opposite"]
 LANDMARK_SUFFIX: list[str] = ["ke paas", "ke pass", "के पास", "அருகில்", "kitta", "pakkathula", "pakkam"]
 
-PINCODE_WORDS: list[str] = ["pincode", "pin code", "pin", "zip", "पिनकोड", "पिन", "பின்கோடு"]
+# "பின்" alone also means "after"; it only counts as a pin word when 3-8 digits follow (_PIN_AFTER_WORD).
+PINCODE_WORDS: list[str] = ["pincode", "pin code", "pin", "zip", "पिनकोड", "पिन", "பின்கோடு", "பின்"]
 
 # Only consulted when the message has no delivery cue ("Aaj match kaun jeeta?" has "aaj").
 OFF_TOPIC_HINTS: dict[str, list[str]] = {

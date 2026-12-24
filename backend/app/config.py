@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     enable_eval_hooks: bool = False
 
     ops_password: SecretStr | None = None
+    # Signs the ops console session cookie (itsdangerous). Without it, cookie login is off and
+    # only HTTP Basic works (fail closed).
+    app_secret_key: SecretStr | None = None
+    ops_session_hours: int = 12
+    # Public "Try as a customer" entry (POST /api/demo/start): off unless explicitly enabled.
+    enable_demo: bool = False
+    demo_per_ip_per_hour: int = 5
+    demo_max_per_day: int = 200
     app_base_url: str = "http://localhost:8000"
     app_version: str = "0.1.0"
 

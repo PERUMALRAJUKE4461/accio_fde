@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.clock import Clock
 from app.config import get_settings
 from app.crypto import decrypt_str
-from app.models import Actor, Conversation, ConvState, Tenant, TmsWrite
+from app.models import Actor, Conversation, ConvState, ShipmentEvent, Tenant, TmsWrite
 from app.tenants import tenant_api_key
 from app.timeline.events import record_event
 from app.tms.client import TMSClient
@@ -86,6 +86,20 @@ async def notify_settled(write: TmsWrite, outcome: WriteOutcome) -> None:
 
 
 # ---------------------------------------------------------------- helpers
+
+
+async def operator_of_write(s: AsyncSession, write_id: uuid.UUID) -> str | None:
+    """The operator's name if this write was started from the console, else None (the agent).
+
+    Read from the `operator_action` timeline event the console records in the same transaction as
+    the outbox row: no extra column, and the timeline already is the audit trail of who did what."""
+    found = await s.execute(
+        select(ShipmentEvent.data["operator"].astext)
+        .where(ShipmentEvent.type == "operator_action", ShipmentEvent.data["write_id"].astext == str(write_id))
+        .limit(1)
+    )
+    row = found.first()
+    return row[0] if row else None
 
 
 def outcome_of(row: TmsWrite, *, budget_exhausted: bool = False) -> WriteOutcome:
@@ -242,6 +256,8 @@ async def _settle(
 
         base = {"tenant_id": row.tenant_id, "awb": row.awb, "conversation_id": row.conversation_id}
         ids = {"write_id": str(row.id)}
+        # The outcome of an operator's write belongs to that operator on the timeline.
+        actor = Actor.OPERATOR if await operator_of_write(s, row.id) is not None else Actor.SYSTEM
         record_event(
             s,
             **base,
@@ -253,37 +269,37 @@ async def _settle(
         err = sent.error
 
         if sent.ok:
-            _finish(s, row, WriteStatus.SUCCEEDED, now, base, ids, response=sent.raw)
+            _finish(s, row, WriteStatus.SUCCEEDED, now, base, ids, response=sent.raw, actor=actor)
         elif verdict is True:
             # The response was lost (or this attempt failed) but the shipment shows our change.
             how = "timeline" if row.action == WriteAction.REATTEMPT else "shipment_state"
-            _finish(s, row, WriteStatus.VERIFIED, now, base, ids, how=how)
+            _finish(s, row, WriteStatus.VERIFIED, now, base, ids, how=how, actor=actor)
         elif isinstance(err, TMSUnavailable):
             # Not ambiguous: nothing reached the server (429 / connect errors), plain retry later.
             # Ambiguous: verify said "absent" or "can't tell" → resend later with the SAME key.
             row.ambiguous = row.ambiguous or err.ambiguous
-            await _requeue_or_abandon(s, row, now, str(err), base, ids, max_attempts)
+            await _requeue_or_abandon(s, row, now, str(err), base, ids, max_attempts, actor)
         elif row.ambiguous and verdict is None:
             # A terminal-looking error now, but an EARLIER attempt may have committed and we
             # couldn't look. Don't declare failure on a maybe-booked courier: retry (→ ops).
-            await _requeue_or_abandon(s, row, now, str(err), base, ids, max_attempts)
+            await _requeue_or_abandon(s, row, now, str(err), base, ids, max_attempts, actor)
         elif isinstance(err, TMSIdempotencyConflict):
             # Deterministic keys include the payload, so this cannot happen unless we have a bug.
             log.error(
                 "idempotency key reused with different payload — this is a BUG",
                 extra={"fields": {"write_id": str(row.id), "key_prefix": row.idempotency_key[:12]}},
             )
-            _finish(s, row, WriteStatus.FAILED, now, base, ids, error=str(err))
+            _finish(s, row, WriteStatus.FAILED, now, base, ids, error=str(err), actor=actor)
         elif isinstance(err, TMSConflict) and row.action == WriteAction.OPT_OUT and err.code == "OPTED_OUT":
             # Business-idempotent: the customer is already opted out, which is what we wanted.
             # (probe step 15: a 2nd opt-out actually returns 200; this covers a TMS that 409s.)
-            _finish(s, row, WriteStatus.SUCCEEDED, now, base, ids, note="already_opted_out")
+            _finish(s, row, WriteStatus.SUCCEEDED, now, base, ids, note="already_opted_out", actor=actor)
         else:
             # TMSValidationError (422/400), TMSConflict (e.g. OPTED_OUT on a reattempt), 404,
             # auth errors, local ValueError: the same request can never succeed. Don't retry.
             # TODO(probe): no 409 was observed for writes after RTO (step 14 returned 200), and
             # 401 mid-flight (revoked key) is unprobed; both default to failed.
-            _finish(s, row, WriteStatus.FAILED, now, base, ids, error=str(err))
+            _finish(s, row, WriteStatus.FAILED, now, base, ids, error=str(err), actor=actor)
             if not isinstance(err, TMSClientError | ValueError):
                 log.error("unexpected_write_error", extra={"fields": {"write_id": str(row.id)}})
     return row, WriteStatus(row.status) in TERMINAL
@@ -301,6 +317,7 @@ def _finish(
     error: str | None = None,
     how: str | None = None,
     note: str | None = None,
+    actor: Actor = Actor.SYSTEM,
 ) -> None:
     row.status = status
     row.done_at = now
@@ -321,11 +338,18 @@ def _finish(
         data["note"] = note
     if status in (WriteStatus.FAILED, WriteStatus.ABANDONED):
         data["reason"] = status.value if status == WriteStatus.ABANDONED else (error or "")[:200]
-    record_event(s, **base, type=event, actor=Actor.SYSTEM, data=data, ids=ids)
+    record_event(s, **base, type=event, actor=actor, data=data, ids=ids)
 
 
 async def _requeue_or_abandon(
-    s: AsyncSession, row: TmsWrite, now: datetime, error: str, base: dict, ids: dict, max_attempts: int
+    s: AsyncSession,
+    row: TmsWrite,
+    now: datetime,
+    error: str,
+    base: dict,
+    ids: dict,
+    max_attempts: int,
+    actor: Actor = Actor.SYSTEM,
 ) -> None:
     row.last_error = error[:500]
     if row.attempts < max_attempts:
@@ -333,7 +357,7 @@ async def _requeue_or_abandon(
         row.next_attempt_at = now + timedelta(seconds=backoff_s(row.attempts))
         return
     # Out of attempts: a person must look at it. The customer was told something was booked.
-    _finish(s, row, WriteStatus.ABANDONED, now, base, ids, error=error)
+    _finish(s, row, WriteStatus.ABANDONED, now, base, ids, error=error, actor=actor)
     if row.conversation_id is not None:
         conv = await s.get(Conversation, row.conversation_id, with_for_update=True)
         # An opted-out customer stays OPTED_OUT: ops still gets the event, but nothing may

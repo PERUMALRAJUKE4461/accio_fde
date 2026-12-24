@@ -26,6 +26,7 @@ Also: retries must reuse the same Idempotency-Key (TMS loses responses to succes
 ## Tests
 Tests live in backend/tests/<module>/; when a prompt says tests/<x>, use backend/tests/<x>.
 `pytest` from the repo root finds them via `testpaths`/`pythonpath` in the root `pyproject.toml` (no pytest.ini).
+One pytest session per TEST_DATABASE_URL: DB tests truncate shared tables, so conftest takes an advisory lock and a second concurrent session fails fast. Never run DB tests in parallel or in the background alongside another run.
 
 ## Commands (run from repo root unless noted)
 ```bash

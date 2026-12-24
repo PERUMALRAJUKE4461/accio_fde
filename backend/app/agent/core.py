@@ -104,14 +104,17 @@ def step(ctx: NDRContext, conv: ConvState, event: Event, today: date) -> StepRes
                 return StepResult(conv, [])
             return StepResult(
                 replace(conv, mode="human"),
-                [RecordEvent("human_takeover"), _reply(conv, "human_takeover_notice", {})],
+                [
+                    RecordEvent("human_takeover", {"operator": event.operator}),
+                    _reply(conv, "human_takeover_notice", {}),
+                ],
             )
         case OperatorHandback():
             if conv.mode == "agent":
                 return StepResult(conv, [])
             state = S.COLLECTING if conv.state == S.HUMAN else conv.state
             new = replace(conv, mode="agent", state=state, handed_off=False, off_topic_count=0, unclear_count=0)
-            return StepResult(new, [RecordEvent("human_handback")])
+            return StepResult(new, [RecordEvent("human_handback", {"operator": event.operator})])
     raise TypeError(f"unknown event {event!r}")
 
 

@@ -61,7 +61,8 @@ async def get_chat(chat_token: str, rt: Runtime = Depends(get_runtime)) -> dict:
 @router.get("/{chat_token}/messages")
 async def poll_messages(chat_token: str, after: int | None = None, rt: Runtime = Depends(get_runtime)) -> dict:
     conv = await _conversation(rt, chat_token)
-    return {"messages": await _messages(rt, conv, after)}
+    # state rides along so the page can show opted-out / closed banners without a second poll.
+    return {"state": conv.state, "messages": await _messages(rt, conv, after)}
 
 
 @router.post("/{chat_token}/messages")

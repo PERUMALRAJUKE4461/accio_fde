@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from app.agent.jobs import send_openings, send_reminders
 from app.agent.orchestrator import Runtime, build_llm, make_settlement_handler
-from app.api import chat, ops
+from app.api import auth, chat, console, demo, ops
 from app.api import eval as eval_api
 from app.clock import get_clock
 from app.config import Settings, get_settings
@@ -96,10 +96,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
+    app.include_router(auth.router)
+    app.include_router(console.router)
     app.include_router(ops.router)
     app.include_router(ops.shipments_router)
     app.include_router(chat.router)
     app.include_router(webhook.router)
+    if settings.enable_demo:
+        app.include_router(demo.router)  # public "Try as a customer" entry (rate limited)
     if settings.enable_eval_hooks:
         # Not mounted at all otherwise: the routes don't exist (404), not merely "forbidden".
         app.include_router(eval_api.router)

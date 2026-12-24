@@ -86,10 +86,27 @@ def extract_pincodes(text: str, expect_pincode: bool = False) -> tuple[list[str]
         ends_message = last is not None and last.group(1) == num
         if ends_message or expect_pincode:
             invalid.append(num)
+    # "C-21 Green Park, metro station ke paas, 4110": a final comma-separated segment that is ONLY
+    # digits sits where a pincode goes. 4-7 digits (not 6) → a mistyped pincode, rejected and kept
+    # out of line1. Not 3: "Green Park Apartments, 302" is far more likely a flat/door number.
+    # Needs ≥ 2 segments: a bare "4110" may answer another question. Segments with letters
+    # ("Flat 302", "Sector 21", "B-17") never match.
+    segments = [seg.strip(" .;:-") for seg in t.split(",")]
+    if not valid and len(segments) >= 2 and re.fullmatch(r"\d{4,7}", segments[-1]) and len(segments[-1]) != 6:
+        if segments[-1] not in invalid:
+            invalid.append(segments[-1])
     return valid, invalid
 
 
 # ---------------- address ----------------
+# House-number patterns: "Flat 9", "H.No 45", "Door 7", "मकान 12", "வீடு 4", "B-17". These make a
+# line1 look like an address rather than any clause ("call me at 6 pm"). No \b before Indic words:
+# their vowel signs are not \w, so \b misfires; a plain alternation is enough there.
+_HOUSE_NO = re.compile(
+    r"(?i)(?:(?<![a-z])(?:flat|house|plot|h\.?\s?no|door|shop|block)\.?|मकान|घर|வீடு|கதவு)"
+    r"\s*(?:no\.?|number|#)?\s*[:\-]?\s*\d+"
+    r"|(?<![\w-])[a-z]-\d{1,4}(?![\w-])"
+)
 _LM_PREFIX = re.compile(
     r"(?i)(?:^|\s)(?:" + "|".join(re.escape(m) for m in lx.longest_first(lx.LANDMARK_PREFIX)) + r")\.?\s+(.+)$"
 )
@@ -305,8 +322,30 @@ def parse(text: str, conv: ConvState, ctx: NDRContext) -> NLUResult:
             if cleaned and normalize_text(cleaned) not in _NONE_WORDS:
                 landmark = cleaned
         _, known = _strip_prefaces(light(text))
-        pin_only = line1 is None and landmark is None and (pincode or invalid) and conv.collected.line1
-        certain = bool((known and line1 and (pincode or invalid)) or pin_only)
+        # Certain when the message carries its own evidence of being an address: a line1 plus a
+        # pincode (valid, or invalid-and-to-be-rejected) plus at least one address cue. The cue is
+        # what keeps "call me at 6 pm, 560038 is my area" uncertain: a number alone proves nothing.
+        cue = bool(
+            known
+            or address_cue
+            or landmark_marked
+            or landmark
+            or _HOUSE_NO.search(text)
+            or _PIN_AFTER_WORD.search(light(text))
+        )
+        self_evident = bool(line1 and (pincode or invalid) and cue)
+        # Or we asked for address fields and the message fills one we were missing, with no date
+        # talk muddying it. The free-text "whole message is the landmark" guess above stays uncertain.
+        c = conv.collected
+        fills_missing = (
+            (line1 and not c.line1)
+            or (landmark and not c.landmark and asking != "ask_landmark")
+            or ((pincode or invalid) and not c.pincode)
+            or (asking == "ask_landmark" and landmark and _LM_SUFFIX.search(light(text)))
+        )
+        awaited = asked_address and not has_date_data and bool(fills_missing)
+        pin_only = line1 is None and landmark is None and (pincode or invalid) and c.line1
+        certain = bool(self_evident or awaited or pin_only)
         if line1 or landmark or pincode or invalid or asked_address:
             return result(
                 Intent.ADDRESS,

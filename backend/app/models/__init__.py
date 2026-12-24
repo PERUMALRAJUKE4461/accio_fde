@@ -213,6 +213,7 @@ class Conversation(Base):
         Index("uq_conversations_open_per_ndr", "ndr_event_id", unique=True, postgresql_where=text("closed_at IS NULL")),
         Index("ix_conversations_tenant_state", "tenant_id", "state"),
         Index("ix_conversations_state_last_agent", "state", "last_agent_msg_at"),
+        Index("ix_conversations_updated", "updated_at", "id"),  # console list: keyset + updated_since
     )
 
     id: Mapped[uuid.UUID] = _pk()
@@ -265,6 +266,10 @@ class Message(Base):
     text_enc: Mapped[str] = mapped_column(Text, nullable=False)  # customer text can contain PII
     text_masked: Mapped[str | None] = mapped_column(Text)
     lang: Mapped[str | None] = mapped_column(String(16))
+    # Agent replies: which template produced the text (console shows it). Operator messages: who
+    # wrote it (X-Operator-Name). Both are labels, never customer data.
+    template_id: Mapped[str | None] = mapped_column(String(40))
+    author: Mapped[str | None] = mapped_column(String(40))
     llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     llm_tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     llm_tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))

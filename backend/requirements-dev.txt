@@ -5,3 +5,5 @@ respx==0.22.0
 ruff==0.14.1
 pytest-cov==7.0.0
 hypothesis==6.140.2
+# Flake hunting only (`pytest --count=20`); never used to retry failures in CI.
+pytest-repeat==0.9.4
