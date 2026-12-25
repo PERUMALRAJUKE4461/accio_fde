@@ -17,3 +17,6 @@ data/probe/
 frontend/test-results/
 frontend/playwright-report/
 .flake/
+.neon
+.env.neon
+.env.railway

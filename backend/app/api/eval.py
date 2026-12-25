@@ -16,7 +16,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.agent.orchestrator import Runtime, handle
 from app.agent.types import CustomerMessage, Start
@@ -111,6 +111,11 @@ async def start_conversation(
         ndr_row = (
             await s.execute(select(NdrEvent).where(NdrEvent.tenant_id == tenant.id, NdrEvent.tms_ndr_id == ndr.ndr_id))
         ).scalar_one()
+        # Serialise "find the open conversation → supersede → create" per NDR. Without it, N
+        # concurrent starts for one AWB all close the same row and all INSERT a new one; the partial
+        # unique index (one open conversation per NDR) then 500s all but one. Transaction-scoped:
+        # released on commit, so it never outlives this block.
+        await s.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"eval-start:{ndr_row.id}"))))
         open_conv = (
             await s.execute(
                 select(Conversation).where(Conversation.ndr_event_id == ndr_row.id, Conversation.closed_at.is_(None))
