@@ -1,7 +1,7 @@
 # Dellivery NDR Rescue
 
 ## Live demo
-- **App:** TODO(deploy): `https://<app>.up.railway.app` (health `/healthz`)
+- **App:** https://acciofde-production-06483ba5.up.railway.app (health `/healthz`)
 - **Ops console:** `/console`. The password is shared privately with graders (`OPS_PASSWORD`); enter any name, which is shown on actions you take.
 - **Try as a customer:** on `/`, pick a failure reason and a language, then **Start chat**. This creates a real sandbox NDR with our TMS key and opens the WhatsApp-style chat. Limits: 5 per hour per IP, a daily cap, and a friendly error if the TMS is down.
 
