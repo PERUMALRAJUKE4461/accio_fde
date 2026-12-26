@@ -15,7 +15,7 @@
   12  EVAL tenant: contacted, rescued (reattempt ok), LLM ₹10  RESOLVED                B2    en
 
 Expected (default scope, eval excluded): contacted 10, responded 8, rescued 5 (1-5; #6's last
-successful write is the RTO), rescued_pct 50.0, rto 1, opted_out 1, handed 2, no_response 1.
+successful write is the RTO, which cancels the rescue), rescued_pct 50.0, rto 1, opted_out 1, handed 2, no_response 1.
 first-contact minutes sorted 5,10,15,20,25,35,40,45,50,60 → median 30.0, p90 51.0, within 30 min 50.0%.
 resolve minutes 20,40,60,80,100 → median 60.0, p90 92.0.
 LLM ₹1.5 (#1) + ₹2.5 (#2) = ₹4.0 → ₹0.8 per rescue; 2 LLM calls / 8 customer messages = 25.0%.
@@ -151,3 +151,106 @@ async def test_definitions_cover_every_metric(app_client, metrics_fixture):
     assert (
         await ops_get(app_client, "/api/ops/metrics", params={"from": "2026-12-22", "to": "2026-12-21"})
     ).status_code == 422
+
+
+# ---------------- funnel invariant over randomised fixtures ----------------
+import random  # noqa: E402
+
+from app.metrics import queries  # noqa: E402
+
+DAY2 = T0 + timedelta(days=1)
+
+
+async def _random_world(session_factory, tenant, seed: int) -> None:
+    """Shipments with 0-3 conversations each: superseded re-starts, closed-then-restarted chats,
+    conversations created a day after the NDR, eval tenants, two brands, two days."""
+    rnd = random.Random(seed)
+    async with session_factory() as s:
+        evalt, _ = await get_or_create_tenant(s, name=f"eval-r{seed}", api_key=f"grader-r{seed}", kind=TenantKind.EVAL)
+    async with session_factory() as s, s.begin():
+        for i in range(40):
+            owner = evalt if rnd.random() < 0.25 else tenant
+            seen = T0 if rnd.random() < 0.6 else DAY2
+            brand = rnd.choice(["B1", "B2"])
+            ndr = NdrEvent(
+                tenant_id=owner.id, tms_ndr_id=f"R{seed}-{i}", awb=f"AWBR{seed}{i}", brand=brand,
+                reason_code="CUSTOMER_NOT_REACHABLE", attempted_at=seen, received_via="seed", first_seen_at=seen,
+            )  # fmt: skip
+            s.add(ndr)
+            await s.flush()
+            n_conv = rnd.choice([0, 1, 1, 2, 3])
+            for k in range(n_conv):
+                superseded = k < n_conv - 1 and rnd.random() < 0.5
+                created = seen + timedelta(hours=rnd.choice([0, 1, 30]))
+                contacted = rnd.random() < 0.8
+                first = created + timedelta(minutes=rnd.randint(1, 50)) if contacted else None
+                replied = contacted and rnd.random() < 0.7
+                writes = []
+                if replied and rnd.random() < 0.6:
+                    for _ in range(rnd.randint(1, 2)):
+                        action = rnd.choice(["reattempt", "address_update", "prepaid", "rto", "opt_out"])
+                        writes.append((action, rnd.choice(["succeeded", "verified", "failed", "pending"])))
+                ok = [a for a, st in writes if st in ("succeeded", "verified")]
+                outcome = "superseded" if superseded else (ok[-1] if ok else rnd.choice([None, None, "closed_by_ops"]))
+                conv = Conversation(
+                    tenant_id=owner.id, ndr_event_id=ndr.id, awb=ndr.awb, brand=brand, reason_code=ndr.reason_code,
+                    state=rnd.choice(["RESOLVED", "GREETED", "NO_RESPONSE", "OPTED_OUT", "HUMAN"]),
+                    language=rnd.choice(["en", "hi"]), created_at=created, first_contact_at=first,
+                    outcome_type=outcome, resolved_at=(first + timedelta(minutes=5)) if ok and first else None,
+                    closed_at=created + timedelta(hours=2) if k < n_conv - 1 or outcome else None,  # one open per NDR
+                )  # fmt: skip
+                s.add(conv)
+                await s.flush()
+                if first:
+                    s.add(Message(conversation_id=conv.id, direction="out", sender="agent",
+                                  text_enc=encrypt_str("hi"), created_at=first))  # fmt: skip
+                if replied:
+                    s.add(Message(conversation_id=conv.id, direction="in", sender="customer",
+                                  text_enc=encrypt_str("ok"), created_at=first))  # fmt: skip
+                for n, (action, status) in enumerate(writes):
+                    s.add(TmsWrite(tenant_id=owner.id, conversation_id=conv.id, awb=ndr.awb, action=action,
+                                   payload={}, idempotency_key=f"r{seed}-{i}-{k}-{n}", status=status))  # fmt: skip
+                    await s.flush()
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_funnel_never_widens_for_any_filter(session_factory, tenant, seed):
+    await _random_world(session_factory, tenant, seed)
+    day1 = datetime(2026, 12, 20, 18, 30, tzinfo=UTC)  # 00:00 IST Mon 21 Dec
+    ranges = [(day1, day1 + timedelta(days=1)), (day1 + timedelta(days=1), day1 + timedelta(days=2)),
+              (day1, day1 + timedelta(days=2))]  # fmt: skip
+    for start, end in ranges:
+        for include_eval in (False, True):
+            for brand in (None, "B1", "B2"):
+                sc = queries.Scope(start, end, include_eval, brand)
+                async with session_factory() as s:
+                    m = await queries.compute(s, sc)
+                chain = [m["ndrs_ingested"], m["contacted"], m["responded"], m["resolved"], m["rescued"]]
+                assert chain == sorted(chain, reverse=True), (seed, start, include_eval, brand, chain)
+                assert [f["count"] for f in m["funnel"]] == chain
+                assert m["no_response"] <= m["contacted"] - m["responded"]
+                # final-outcome rule: a shipment is rescued OR rto-confirmed, never both
+                assert m["rescued"] + m["rto_confirmed"] <= m["contacted"]
+                assert sum(r["contacted"] for r in m["by_brand"]) == m["contacted"]
+                assert sum(h["contacted"] for h in m["hourly"]) == m["contacted"]
+
+
+async def test_one_shipment_with_two_contacted_conversations_counts_once(session_factory, tenant):
+    """The live bug: a re-started chat (e.g. demo/eval re-test after the first closed) double counted."""
+    async with session_factory() as s, s.begin():
+        ndr = NdrEvent(tenant_id=tenant.id, tms_ndr_id="DUP", awb="AWBDUP", brand="B1",
+                       reason_code="CUSTOMER_NOT_REACHABLE", attempted_at=T0, received_via="seed",
+                       first_seen_at=T0)  # fmt: skip
+        s.add(ndr)
+        await s.flush()
+        for k, outcome in enumerate(["superseded", "closed_by_ops", None]):
+            s.add(Conversation(tenant_id=tenant.id, ndr_event_id=ndr.id, awb=ndr.awb, brand="B1",
+                               reason_code=ndr.reason_code, state="GREETED", language="en",
+                               created_at=T0 + timedelta(minutes=k), first_contact_at=T0 + timedelta(minutes=k + 1),
+                               outcome_type=outcome, closed_at=T0 if k < 2 else None))  # fmt: skip
+    sc = queries.Scope(
+        datetime(2026, 12, 20, 18, 30, tzinfo=UTC), datetime(2026, 12, 21, 18, 30, tzinfo=UTC), False, None
+    )
+    async with session_factory() as s:
+        m = await queries.compute(s, sc)
+    assert (m["ndrs_ingested"], m["contacted"]) == (1, 1)
