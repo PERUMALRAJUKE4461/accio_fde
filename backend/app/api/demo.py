@@ -28,6 +28,9 @@ from app.tms.errors import TMSError
 from app.tms.models import NDREvent
 
 router = APIRouter(prefix="/api/demo", tags=["demo"])
+# A visitor is watching a spinner: if the TMS keeps failing (or our key's rate limit is busy with the
+# poller), give up and show "try again in a minute" instead of hanging until the browser times out.
+DEMO_TMS_BUDGET_S = 15.0
 _limiter: KeyedRateLimiter | None = None
 
 DEMO_REASONS = (
@@ -72,7 +75,7 @@ async def start_demo(body: DemoStart, rt: Runtime = Depends(get_runtime)) -> dic
 
     try:
         raw = await rt.tms.get(tenant_api_key(tenant)).create_sandbox_ndr(
-            body.reason_code, body.language, "Demo Customer"
+            body.reason_code, body.language, "Demo Customer", budget_s=DEMO_TMS_BUDGET_S
         )
         ndr = NDREvent.model_validate(raw)
     except (TMSError, ValueError) as exc:

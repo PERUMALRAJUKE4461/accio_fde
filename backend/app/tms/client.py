@@ -471,9 +471,11 @@ class TMSClient:
         resp = await self._request("POST", "/v1/webhooks", json={"url": _require("url", url)}, priority="background")
         return resp.json()
 
-    async def create_sandbox_ndr(self, reason_code: str, language: str, customer_name: str) -> dict[str, Any]:
+    async def create_sandbox_ndr(
+        self, reason_code: str, language: str, customer_name: str, *, budget_s: float | None = None
+    ) -> dict[str, Any]:
         body = {"reason_code": reason_code, "language": language, "customer_name": customer_name}
-        resp = await self._request("POST", "/v1/sandbox/ndr", json=body, priority="interactive")
+        resp = await self._request("POST", "/v1/sandbox/ndr", json=body, priority="interactive", budget_s=budget_s)
         return resp.json()
 
     @staticmethod
