@@ -163,20 +163,38 @@ export function MetricsBody({ m }: { m: Metrics }) {
         <h2 className="mb-2 text-sm font-semibold">Contacted and resolved per hour (IST)</h2>
         <div className="h-56">
           <ResponsiveContainer>
-            <LineChart data={m.hourly.map((h) => ({ ...h, hour: h.hour_ist.slice(5).replace("T", " ") }))}>
+            <LineChart data={fillHours(m.hourly)}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
               <XAxis dataKey="hour" fontSize={11} />
               <YAxis allowDecimals={false} fontSize={11} />
               <Tooltip />
               <Legend />
-              <Line type="monotone" dataKey="contacted" stroke="#0f172a" dot={false} />
-              <Line type="monotone" dataKey="resolved" stroke="#059669" dot={false} />
+              <Line type="linear" dataKey="contacted" stroke="#0f172a" dot={{ r: 2 }} />
+              <Line type="linear" dataKey="resolved" stroke="#059669" dot={{ r: 2 }} />
             </LineChart>
           </ResponsiveContainer>
         </div>
       </section>
     </>
   );
+}
+
+type Hour = { hour_ist: string; contacted: number; resolved: number };
+
+// The API only returns hours that had activity. Fill the gaps with zeros so the
+// line drops to 0 in quiet hours instead of being drawn straight across them.
+export function fillHours(rows: Hour[]): (Hour & { hour: string })[] {
+  if (rows.length === 0) return [];
+  const byHour = new Map(rows.map((r) => [r.hour_ist, r]));
+  // hour_ist is "YYYY-MM-DDTHH:00" in IST; treat it as UTC only to step hour by hour.
+  const toMs = (h: string) => Date.parse(`${h}:00Z`);
+  const out: (Hour & { hour: string })[] = [];
+  for (let t = toMs(rows[0].hour_ist); t <= toMs(rows[rows.length - 1].hour_ist); t += 3_600_000) {
+    const key = new Date(t).toISOString().slice(0, 13) + ":00";
+    const r = byHour.get(key) ?? { hour_ist: key, contacted: 0, resolved: 0 };
+    out.push({ ...r, hour: key.slice(5).replace("T", " ") });
+  }
+  return out;
 }
 
 function Row({ label, value, def }: { label: string; value: React.ReactNode; def?: string }) {
