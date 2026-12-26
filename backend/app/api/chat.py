@@ -54,6 +54,7 @@ async def get_chat(chat_token: str, rt: Runtime = Depends(get_runtime)) -> dict:
         "awb_masked": f"••••{conv.awb[-4:]}",
         "language": conv.language,
         "state": conv.state,
+        "with_team": conv.mode == "human",
         "messages": await _messages(rt, conv),
     }
 
@@ -62,7 +63,8 @@ async def get_chat(chat_token: str, rt: Runtime = Depends(get_runtime)) -> dict:
 async def poll_messages(chat_token: str, after: int | None = None, rt: Runtime = Depends(get_runtime)) -> dict:
     conv = await _conversation(rt, chat_token)
     # state rides along so the page can show opted-out / closed banners without a second poll.
-    return {"state": conv.state, "messages": await _messages(rt, conv, after)}
+    # with_team: a person owns the chat and the agent stays silent, so the page says who will reply.
+    return {"state": conv.state, "with_team": conv.mode == "human", "messages": await _messages(rt, conv, after)}
 
 
 @router.post("/{chat_token}/messages")

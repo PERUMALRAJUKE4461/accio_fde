@@ -24,6 +24,7 @@ export default function ChatPage() {
   const [notFound, setNotFound] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [state, setState] = useState("");
+  const [withTeam, setWithTeam] = useState(false);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
   const [slow, setSlow] = useState(false);
@@ -42,6 +43,7 @@ export default function ChatPage() {
       .then((d) => {
         setInfo(d);
         setState(d.state);
+        setWithTeam(!!d.with_team);
         setMessages(d.messages);
       })
       .catch(() => setNotFound(true));
@@ -52,9 +54,10 @@ export default function ChatPage() {
     if (!info) return;
     const t = setInterval(() => {
       if (document.hidden) return;
-      api<{ state: string; messages: ChatMessage[] }>(`/api/chat/${token}/messages?after=${lastId}`)
+      api<{ state: string; with_team?: boolean; messages: ChatMessage[] }>(`/api/chat/${token}/messages?after=${lastId}`)
         .then((d) => {
           setState(d.state);
+          setWithTeam(!!d.with_team);
           setMessages((prev) => mergeMessages(prev, d.messages));
         })
         .catch(() => undefined); // transient; the next poll retries
@@ -74,8 +77,9 @@ export default function ChatPage() {
     try {
       await api(`/api/chat/${token}/messages`, { method: "POST", body: { text } });
       // The POST reply has no ids; fetch the stored rows so the merge stays id-based.
-      const d = await api<{ state: string; messages: ChatMessage[] }>(`/api/chat/${token}/messages?after=${lastId}`);
+      const d = await api<{ state: string; with_team?: boolean; messages: ChatMessage[] }>(`/api/chat/${token}/messages?after=${lastId}`);
       setState(d.state);
+      setWithTeam(!!d.with_team);
       setMessages((prev) => mergeMessages(prev, d.messages));
       setPending(null);
     } catch {
@@ -158,7 +162,7 @@ export default function ChatPage() {
             </div>
           </div>
         )}
-        {pending && !pending.failed && (
+        {pending && !pending.failed && !withTeam && (
           <div role="status" className="flex justify-start">
             <div className="rounded-lg bg-white px-3 py-1.5 text-sm text-slate-600 shadow-sm">
               {slow ? "Confirming with courier…" : "typing…"}
@@ -182,7 +186,9 @@ export default function ChatPage() {
         </p>
       ) : (
         <>
-          {closed && <p className="bg-white/70 px-4 py-1.5 text-center text-xs text-slate-600">This request is complete. You can still send a message.</p>}
+          {withTeam ? (
+            <p className="bg-white/70 px-4 py-1.5 text-center text-xs text-slate-600">A member of our delivery team will reply here.</p>
+          ) : closed && <p className="bg-white/70 px-4 py-1.5 text-center text-xs text-slate-600">This request is complete. You can still send a message.</p>}
           <form
             className="flex items-end gap-2 bg-[#f0f2f5] px-2 py-2"
             onSubmit={(e) => {

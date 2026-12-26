@@ -24,7 +24,8 @@ async def test_get_shows_only_this_chat_decrypted(app_client, runtime, tenant, t
     await app_client.post(f"/api/chat/{t2}/messages", json={"text": "kal shaam"})
 
     body = (await app_client.get(f"/api/chat/{t1}")).json()
-    assert set(body) == {"brand", "awb_masked", "language", "state", "messages"}
+    assert set(body) == {"brand", "awb_masked", "language", "state", "with_team", "messages"}
+    assert body["with_team"] is False
     assert body["awb_masked"].startswith("••••") and tms_env.fake.ndrs[0]["awb"] not in body["awb_masked"]
     assert [m["sender"] for m in body["messages"]] == ["agent"]  # chat 2's turns are not here
     assert body["messages"][0]["text"] and "[" not in body["messages"][0]["text"]  # plaintext, not tokens

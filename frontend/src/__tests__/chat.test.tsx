@@ -9,13 +9,13 @@ import { server } from "../test/server";
 
 const greet: ChatMessage = { id: 1, sender: "agent", text: "Namaste! Delivery kab karein?", created_at: "2026-12-23T05:00:00Z" };
 
-function chat(state = "COLLECTING") {
+function chat(state = "COLLECTING", with_team = false) {
   let stored: ChatMessage[] = [greet];
   server.use(
-    http.get("/api/chat/tok", () => HttpResponse.json({ brand: "TestBrand", awb_masked: "••••0001", language: "hinglish", state, messages: stored })),
+    http.get("/api/chat/tok", () => HttpResponse.json({ brand: "TestBrand", awb_masked: "••••0001", language: "hinglish", state, with_team, messages: stored })),
     http.get("/api/chat/tok/messages", ({ request }) => {
       const after = Number(new URL(request.url).searchParams.get("after") ?? 0);
-      return HttpResponse.json({ state, messages: stored.filter((m) => m.id > after) });
+      return HttpResponse.json({ state, with_team, messages: stored.filter((m) => m.id > after) });
     }),
     http.post("/api/chat/tok/messages", async ({ request }) => {
       const { text } = (await request.json()) as { text: string };
@@ -71,6 +71,12 @@ describe("Customer chat", () => {
     chat("OPTED_OUT");
     expect(await screen.findByText(/You have opted out/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Type a message")).not.toBeInTheDocument();
+  });
+
+  it("says the team will reply when a person owns the chat", async () => {
+    chat("RESOLVED", true);
+    expect(await screen.findByText(/A member of our delivery team will reply here/)).toBeInTheDocument();
+    expect(screen.queryByText(/This request is complete/)).not.toBeInTheDocument();
   });
 
   it("shows a retry when sending fails", async () => {

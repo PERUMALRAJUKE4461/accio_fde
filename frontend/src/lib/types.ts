@@ -169,5 +169,6 @@ export type ChatInfo = {
   awb_masked: string;
   language: string | null;
   state: string;
+  with_team?: boolean;
   messages: ChatMessage[];
 };
