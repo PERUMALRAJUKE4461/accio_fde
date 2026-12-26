@@ -143,3 +143,20 @@ async def test_limits_still_apply_in_fallback(demo_client, rt_settings, sandbox_
     body = {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en"}
     codes = [(await demo_client.post("/api/demo/start", json=body)).status_code for _ in range(2)]
     assert codes == [200, 429]
+
+
+async def test_fallback_skips_the_pages_the_poller_already_ingested(
+    demo_client, tms_env, sandbox_down, tenant, session_factory
+):
+    """Live bug: the poller ingests the open list front to back, so pages 1-2 held only known
+    NDRs and the demo always said 'busy'. The fallback must look past them."""
+    from app.ingestion.service import ingest_ndr
+    from app.models import ReceivedVia
+    from tests.conftest import ndr_from
+
+    for row in tms_env.fake.ndrs[:100]:  # pages 1-2 fully known
+        async with session_factory() as s:
+            await ingest_ndr(s, tenant, ndr_from(row), ReceivedVia.POLL)
+    reason = next(r["reason_code"] for r in tms_env.fake.ndrs[100:] if r["reason_code"] in demo.DEMO_REASONS)
+    r = await demo_client.post("/api/demo/start", json={"reason_code": reason, "language": "en"})
+    assert r.status_code == 200, r.text

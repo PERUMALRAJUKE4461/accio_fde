@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/demo", tags=["demo"])
 # A visitor is watching a spinner: if the TMS keeps failing (or our key's rate limit is busy with the
 # poller), give up and show "try again in a minute" instead of hanging until the browser times out.
 DEMO_TMS_BUDGET_S = 15.0
-FALLBACK_PAGES = 2  # at most 2 list calls of our 30/min quota per demo when the sandbox is down
+FALLBACK_PAGES = 2  # pages read after the known NDRs (+ page 1 once): ≤ 3 list calls of our 30/min quota
 log = logging.getLogger("app.demo")
 _limiter: KeyedRateLimiter | None = None
 
@@ -128,7 +128,15 @@ async def _ingest_for_demo(rt: Runtime, tenant: Tenant, ndr: NDREvent, language:
 async def _fallback_conversation(rt: Runtime, tenant: Tenant, client, body: DemoStart) -> Conversation | None:
     """Open NDRs (pages 1-2, interactive priority) with the requested reason that we have never
     ingested, so no real customer conversation is ever reused for a demo."""
-    for page in range(1, FALLBACK_PAGES + 1):
+    # The poller ingests the open list front to back, so the first pages are all known NDRs: start
+    # right after the ones we already have (then wrap to page 1 in case the list has shifted).
+    async with rt.sf() as s:
+        known_total = (
+            await s.execute(select(func.count()).select_from(NdrEvent).where(NdrEvent.tenant_id == tenant.id))
+        ).scalar_one()
+    first = known_total // 50 + 1
+    pages = [first + i for i in range(FALLBACK_PAGES)] + ([1] if first > 1 else [])
+    for page in pages:
         try:
             result = await client.list_ndr_page(
                 page=page, status="open", priority="interactive", budget_s=DEMO_TMS_BUDGET_S
@@ -150,6 +158,4 @@ async def _fallback_conversation(rt: Runtime, tenant: Tenant, client, body: Demo
             conv = await _ingest_for_demo(rt, tenant, ndr, body.language)
             if conv is not None:
                 return conv
-        if result.next_page is None:
-            break
     return None
