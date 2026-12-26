@@ -48,6 +48,17 @@ describe("Customer chat", () => {
     expect(screen.queryByTestId("bubble-pending")).not.toBeInTheDocument();
   });
 
+  it("keeps the cursor in the message box on load and after sending", async () => {
+    chat();
+    const box = await screen.findByLabelText("Type a message");
+    await screen.findByText(greet.text);
+    expect(box).toHaveFocus();
+    await userEvent.type(box, "kal{Enter}");
+    await screen.findByText("Kal subah theek hai?");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("");
+  });
+
   it("Shift+Enter adds a newline instead of sending", async () => {
     chat();
     const box = await screen.findByLabelText("Type a message");

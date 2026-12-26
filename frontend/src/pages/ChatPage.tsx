@@ -29,6 +29,12 @@ export default function ChatPage() {
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  // Keep the cursor in the message box like WhatsApp: on load and after every send/reply.
+  // (A disabled textarea loses focus, so while sending it is read-only instead.)
+  useEffect(() => {
+    if (info && !pending) input.current?.focus();
+  }, [info, pending]);
   const lastId = messages.length ? messages[messages.length - 1].id : 0;
 
   useEffect(() => {
@@ -189,10 +195,13 @@ export default function ChatPage() {
             </label>
             <textarea
               id="chat-input"
+              ref={input}
               rows={1}
               value={draft}
               maxLength={MAX_LEN}
-              disabled={!info || !!pending}
+              disabled={!info}
+              readOnly={!!pending}
+              aria-busy={!!pending}
               placeholder="Type a message"
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
