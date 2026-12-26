@@ -8,6 +8,7 @@ a few TMS calls on our key and maybe an LLM call.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Literal
 
@@ -20,7 +21,7 @@ from app.agent.types import Start
 from app.api.deps import get_runtime
 from app.api.ratelimit import KeyedRateLimiter
 from app.clock import IST
-from app.ingestion.service import ingest_ndr
+from app.ingestion.service import IngestResult, ingest_ndr
 from app.models import Actor, Conversation, ConvState, NdrEvent, ReceivedVia, ShipmentEvent, Tenant
 from app.tenants import tenant_api_key
 from app.timeline.events import record_event
@@ -31,6 +32,8 @@ router = APIRouter(prefix="/api/demo", tags=["demo"])
 # A visitor is watching a spinner: if the TMS keeps failing (or our key's rate limit is busy with the
 # poller), give up and show "try again in a minute" instead of hanging until the browser times out.
 DEMO_TMS_BUDGET_S = 15.0
+FALLBACK_PAGES = 2  # at most 2 list calls of our 30/min quota per demo when the sandbox is down
+log = logging.getLogger("app.demo")
 _limiter: KeyedRateLimiter | None = None
 
 DEMO_REASONS = (
@@ -73,16 +76,40 @@ async def start_demo(body: DemoStart, rt: Runtime = Depends(get_runtime)) -> dic
     if started_today >= rt.settings.demo_max_per_day:
         raise HTTPException(503, "Today's demo limit has been reached. Please try again tomorrow.")
 
+    client = rt.tms.get(tenant_api_key(tenant))
+    conv, fallback = None, False
     try:
-        raw = await rt.tms.get(tenant_api_key(tenant)).create_sandbox_ndr(
+        raw = await client.create_sandbox_ndr(
             body.reason_code, body.language, "Demo Customer", budget_s=DEMO_TMS_BUDGET_S
         )
-        ndr = NDREvent.model_validate(raw)
-    except (TMSError, ValueError) as exc:
-        raise HTTPException(503, "The courier system is busy right now. Please try again in a minute.") from exc
+        conv = await _ingest_for_demo(rt, tenant, NDREvent.model_validate(raw), body.language)
+    except (TMSError, ValueError):
+        log.warning("demo_sandbox_create_failed")
+    if conv is None:
+        # Sandbox creation is down (or its NDR couldn't start a conversation): use a real open
+        # NDR of ours with the same reason that nobody has talked to yet.
+        fallback = True
+        conv = await _fallback_conversation(rt, tenant, client, body)
+    if conv is None:
+        raise HTTPException(503, "The courier system is busy right now. Please try again in a minute.")
+    async with rt.sf() as s, s.begin():
+        record_event(
+            s, tenant_id=tenant.id, awb=conv.awb, conversation_id=conv.id, type="demo_started", actor=Actor.SYSTEM,
+            data={"reason_code": body.reason_code, "language": body.language, "fallback": fallback},
+        )  # fmt: skip
+    if conv.state == ConvState.NEW.value:
+        # The visitor is waiting for the opening now: quiet hours are for unsolicited messages.
+        await handle(rt, conv.id, Start(), sync_budget_s=rt.settings.eval_sync_budget_s, source="demo")
+    return {"chat_url": f"/chat/{conv.chat_token}", "conversation_id": str(conv.id)}
 
+
+async def _ingest_for_demo(rt: Runtime, tenant: Tenant, ndr: NDREvent, language: str) -> Conversation | None:
+    """Ingest as 'demo' and return its NEW conversation, set to the visitor's language. None if the
+    NDR started no usable conversation (outside the pilot brands, opted-out phone, already known)."""
     async with rt.sf() as s:
-        await ingest_ndr(s, tenant, ndr, ReceivedVia.SEED)
+        result = await ingest_ndr(s, tenant, ndr, ReceivedVia.DEMO)
+    if result != IngestResult.CREATED:
+        return None
     async with rt.sf() as s, s.begin():
         conv = (
             await s.execute(
@@ -92,13 +119,37 @@ async def start_demo(body: DemoStart, rt: Runtime = Depends(get_runtime)) -> dic
                 .order_by(Conversation.created_at.desc())
             )
         ).scalar()
-        if conv is None:  # e.g. the sandbox brand is outside PILOT_BRANDS
-            raise HTTPException(503, "This demo shipment couldn't start a conversation. Please try another reason.")
-        record_event(
-            s, tenant_id=tenant.id, awb=conv.awb, conversation_id=conv.id, type="demo_started",
-            actor=Actor.SYSTEM, data={"reason_code": body.reason_code, "language": body.language},
-        )  # fmt: skip
-    if conv.state == ConvState.NEW.value:
-        # The visitor is waiting for the opening now: quiet hours are for unsolicited messages.
-        await handle(rt, conv.id, Start(), sync_budget_s=rt.settings.eval_sync_budget_s, source="demo")
-    return {"chat_url": f"/chat/{conv.chat_token}", "conversation_id": str(conv.id)}
+        if conv is None or conv.state != ConvState.NEW.value:
+            return None
+        conv.language = language  # the opening uses it for demo conversations (orchestrator._load)
+    return conv
+
+
+async def _fallback_conversation(rt: Runtime, tenant: Tenant, client, body: DemoStart) -> Conversation | None:
+    """Open NDRs (pages 1-2, interactive priority) with the requested reason that we have never
+    ingested, so no real customer conversation is ever reused for a demo."""
+    for page in range(1, FALLBACK_PAGES + 1):
+        try:
+            result = await client.list_ndr_page(
+                page=page, status="open", priority="interactive", budget_s=DEMO_TMS_BUDGET_S
+            )
+        except TMSError:
+            return None
+        matching = [n for n in result.items if n.reason_code == body.reason_code]
+        async with rt.sf() as s:
+            known = set(
+                (
+                    await s.execute(
+                        select(NdrEvent.tms_ndr_id).where(
+                            NdrEvent.tenant_id == tenant.id, NdrEvent.tms_ndr_id.in_([n.ndr_id for n in matching])
+                        )
+                    )
+                ).scalars()
+            )
+        for ndr in (n for n in matching if n.ndr_id not in known):
+            conv = await _ingest_for_demo(rt, tenant, ndr, body.language)
+            if conv is not None:
+                return conv
+        if result.next_page is None:
+            break
+    return None

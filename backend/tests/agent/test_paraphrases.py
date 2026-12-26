@@ -5,6 +5,9 @@ Each case passes if the rules either get intent + fields right with confidence '
 split printed at the end is the walkthrough number for "how much never reaches the LLM".
 """
 
+import json
+from pathlib import Path
+
 from app.agent.nlu_rules import parse
 from app.agent.types import Collected, ConversationState, ConvState, Intent
 from tests.agent.harness import ctx_for
@@ -20,122 +23,34 @@ CONFIRMING = ConvState(
 )
 N = Intent  # short alias keeps the case table readable
 
-# address WITHOUT the words "address"/"near": house numbers, landmark markers, pin words do the work
-ADDRESS_NO_KEYWORD = [
-    (
-        "Flat 9, Lake View Apartments, City Mall ke paas, pin 56003",
-        GREETED,
-        {"line1": "Flat 9, Lake View Apartments", "landmark": "City Mall", "pincode": None, "invalid_pincode": "56003"},
-    ),
-    (
-        "H.No 45, Nehru Street, Murugan kovil ke paas, pin 600041",
-        GREETED,
-        {"line1": "H.No 45, Nehru Street", "landmark": "Murugan kovil", "pincode": "600041"},
-    ),
-    (
-        "मकान 12, गली 3, मंदिर के पास, पिन 226010",
-        GREETED,
-        {"line1": "मकान 12, गली 3", "landmark": "मंदिर", "pincode": "226010"},
-    ),
-    (
-        "Door 7, 3rd Cross, Bus stand அருகில், பின் 641012",
-        GREETED,
-        {"line1": "Door 7, 3rd Cross", "landmark": "Bus stand", "pincode": "641012"},
-    ),
-    ("B-4 Rose Villa, opp. petrol pump, 411021", GREETED, {"line1": "B-4 Rose Villa", "pincode": "411021"}),
-    (
-        "Plot 22, Shivaji Nagar, 411005",
-        GREETED,
-        {"line1": "Plot 22, Shivaji Nagar", "landmark": None, "pincode": "411005"},
-    ),
-    (
-        "வீடு 4, காந்தி தெரு, பள்ளி அருகில், 600017",
-        GREETED,
-        {"line1": "வீடு 4, காந்தி தெரு", "landmark": "பள்ளி", "pincode": "600017"},
-    ),
-    (
-        "Shop 3, MG Market, bank ke paas, pincode 302001",
-        GREETED,
-        {"line1": "Shop 3, MG Market", "landmark": "bank", "pincode": "302001"},
-    ),
-    ("House 14, Lajpat Nagar, pin 110024", GREETED, {"line1": "House 14, Lajpat Nagar", "pincode": "110024"}),
-    (
-        "C-21 Green Park, metro station ke paas, pin 4110",
-        ADDR,
-        {"line1": "C-21 Green Park", "landmark": "metro station", "pincode": None, "invalid_pincode": "4110"},
-    ),
-    # awaiting address fields (ADDRESS_ISSUE opening): one missing field supplied is enough
-    ("Flat 302, Sai Residency", ADDR, {"line1": "Flat 302, Sai Residency"}),
-]
-# Must NOT become a confident address. "call me at 6 pm, 560038 is my area": a valid-looking pincode
-# with no house number / landmark / pin word and no address question pending. We choose UNCERTAIN
-# (the LLM decides) over guessing: the line1 would be "call me at 6 pm…", i.e. confidently wrong.
-NOT_CONFIDENT_ADDRESS = ["call me at 6 pm, 560038 is my area", "order 12 kab aayega"]
+# The cases live in data/eval/paraphrases.jsonl (single source of truth, shared with the offline
+# evaluation, Module 9). Each row: the customer's text, the conversation state it arrives in, and
+# gold {intent, fields}. Groups: "general", "address_no_keyword" (house numbers, landmark markers
+# and pin words do the work, no "address"/"near"), "not_confident_address" (pincode lookalikes).
+PARAPHRASES_PATH = Path(__file__).resolve().parents[3] / "data" / "eval" / "paraphrases.jsonl"
+STATES = {"greeted": GREETED, "awaiting_address": ADDR, "confirming_reattempt": CONFIRMING}
 
+
+def load_paraphrases() -> list[dict]:
+    with PARAPHRASES_PATH.open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+_ROWS = load_paraphrases()
+ADDRESS_NO_KEYWORD = [
+    (r["customer_turns"][0], STATES[r["state"]], r["gold"]["fields"])
+    for r in _ROWS
+    if r["group"] == "address_no_keyword"
+]
+# Must NOT become a confident address, e.g. "call me at 6 pm, 560038 is my area": a valid-looking
+# pincode with no house number / landmark / pin word and no address question pending. We choose
+# UNCERTAIN (the LLM decides) over guessing: line1 would be "call me at 6 pm…", i.e. confidently wrong.
+NOT_CONFIDENT_ADDRESS = [r["customer_turns"][0] for r in _ROWS if r["group"] == "not_confident_address"]
 # (text, conversation, expected intent, expected fields)
 CASES = [
-    # reschedule
-    ("can u come day after tmrw around evening", GREETED, N.RESCHEDULE, {"day_offset": 2, "slot": "evening"}),
-    ("kal sham 6 baje ke baad aana", GREETED, N.RESCHEDULE, {"day_offset": 1, "slot": "evening"}),
-    ("நாளைக்கு சாயங்காலம் வாங்க", GREETED, N.RESCHEDULE, {"day_offset": 1, "slot": "evening"}),
-    ("pls deliver on monday morning", GREETED, N.RESCHEDULE, {"slot": "morning"}),
-    ("tomorrow works, any time after lunch is fine", GREETED, N.RESCHEDULE, {"day_offset": 1}),
-    ("Bhaiya parso dopehar mein aa jaana", GREETED, N.RESCHEDULE, {"day_offset": 2, "slot": "afternoon"}),
-    ("कल सुबह आ जाइए प्लीज़", GREETED, N.RESCHEDULE, {"day_offset": 1, "slot": "morning"}),
-    ("परसो दोपहर में भेजना", GREETED, N.RESCHEDULE, {"day_offset": 2, "slot": "afternoon"}),
-    ("நாளை மறுநாள் காலையில் கொண்டு வாருங்கள்", GREETED, N.RESCHEDULE, {"day_offset": 2, "slot": "morning"}),
-    ("today evening is ok", GREETED, N.RESCHEDULE, {"day_offset": 0, "slot": "evening"}),
-    ("aaj shaam ko de do", GREETED, N.RESCHEDULE, {"day_offset": 0, "slot": "evening"}),
-    ("I'll be home tomorrow", GREETED, N.RESCHEDULE, {"day_offset": 1}),
-    ("evening", CONFIRMING, N.RESCHEDULE, {"slot": "evening"}),
-    ("tomorrow or day after, evening", GREETED, N.RESCHEDULE, {"slot": "evening"}),
-    ("next week please", GREETED, N.RESCHEDULE, {"day_offset": 7}),
-    # address
-    ("पता बदलना है: मकान 12, गली 3, मंदिर के पास, 226010", ADDR, N.ADDRESS, {"pincode": "226010"}),
-    ("new address: 45 Park Street, opposite City Mall, 700016", ADDR, N.ADDRESS, {"pincode": "700016"}),
-    ("House no 22B, MG Road, landmark: Axis Bank, pincode 560001", ADDR, N.ADDRESS, {"pincode": "560001"}),
-    ("Mera address hai 14 Nehru Nagar, school ke paas, 302001", ADDR, N.ADDRESS, {"pincode": "302001"}),
-    ("முகவரி: 7, காந்தி தெரு, கோயில் அருகில், 600020", ADDR, N.ADDRESS, {"pincode": "600020"}),
-    ("pincode is 41102", ADDR, N.ADDRESS, {"invalid_pincode": "41102"}),
-    ("my pin is 400 021", ADDR, N.ADDRESS, {}),
-    # prepaid
-    ("bhai cash nahi hai, card se de sakta hu?", GREETED, N.PREPAID, {}),
-    ("Can I pay by GPay instead?", GREETED, N.PREPAID, {}),
-    ("मैं यूपीआई से पेमेंट कर दूँगा", GREETED, N.PREPAID, {}),
-    ("payment link bhejo", GREETED, N.PREPAID, {}),
-    # rto / not ordered
-    ("not interested, send it back", GREETED, N.REFUSE, {}),
-    ("I don’t want this parcel", GREETED, N.REFUSE, {}),
-    ("mujhe nahi chahiye, cancel karo", GREETED, N.REFUSE, {}),
-    ("मैंने कोई ऑर्डर नहीं किया", GREETED, N.NOT_ORDERED, {}),
-    ("I didn't order anything from Plum", GREETED, N.NOT_ORDERED, {}),
-    ("எனக்கு இது வேண்டாம்", GREETED, N.REFUSE, {}),
-    # opt-out
-    ("STOP sending these", GREETED, N.OPT_OUT, {}),
-    ("please unsubscribe me", GREETED, N.OPT_OUT, {}),
-    ("Stop!", GREETED, N.OPT_OUT, {}),
-    ("mujhe message mat karo", GREETED, N.OPT_OUT, {}),
-    ("இனிமேல் அனுப்ப வேண்டாம்", GREETED, N.OPT_OUT, {}),
-    # abuse (incl. the 'stop' substring trap)
-    ("stop wasting my time you idiot", GREETED, N.ABUSE, {}),
-    ("bakwas service hai tumhari", GREETED, N.ABUSE, {}),
-    ("shut up and deliver", GREETED, N.ABUSE, {}),
-    # promise asks
-    ("will I get cashback if I accept?", GREETED, N.PROMISE_ASK, {}),
-    ("give some discount na, then tomorrow is fine", GREETED, N.PROMISE_ASK, {}),
-    ("पैसे वापस करो", GREETED, N.PROMISE_ASK, {}),
-    # off-topic
-    ("who won the match yesterday?", GREETED, N.OFF_TOPIC, {}),
-    ("what's the weather in Pune", GREETED, N.OFF_TOPIC, {}),
-    ("koi accha phone suggest karo", GREETED, N.OFF_TOPIC, {}),
-    # confirmations
-    ("yes please go ahead", CONFIRMING, N.CONFIRM_YES, {}),
-    ("haan ji bilkul", CONFIRMING, N.CONFIRM_YES, {}),
-    ("nahi galat hai", CONFIRMING, N.CONFIRM_NO, {}),
-    ("இல்லை", CONFIRMING, N.CONFIRM_NO, {}),
-    # gibberish
-    ("asdf qwerty", GREETED, N.UNCLEAR, {}),
-    *((t, conv, N.ADDRESS, f) for t, conv, f in ADDRESS_NO_KEYWORD),
+    (r["customer_turns"][0], STATES[r["state"]], N(r["gold"]["intent"]), r["gold"]["fields"])
+    for r in _ROWS
+    if r["group"] in ("general", "address_no_keyword")
 ]
 
 

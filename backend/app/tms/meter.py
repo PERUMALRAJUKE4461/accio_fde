@@ -19,6 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models import Conversation
 
 _box: ContextVar[list[int] | None] = ContextVar("tms_meter", default=None)
+# A second, independent counter for scheduler jobs: it counts EVERY request made inside the job,
+# including those inside nested per-conversation metering() blocks (which only see their own).
+_job_box: ContextVar[list[int] | None] = ContextVar("tms_job_meter", default=None)
 
 
 @contextmanager
@@ -31,10 +34,21 @@ def metering() -> Iterator[list[int]]:
         _box.reset(token)
 
 
+@contextmanager
+def job_metering() -> Iterator[list[int]]:
+    box = [0]
+    token = _job_box.set(box)
+    try:
+        yield box
+    finally:
+        _job_box.reset(token)
+
+
 def count_request() -> None:
-    box = _box.get()
-    if box is not None:
-        box[0] += 1
+    for var in (_box, _job_box):
+        box = var.get()
+        if box is not None:
+            box[0] += 1
 
 
 def outer_count() -> int:

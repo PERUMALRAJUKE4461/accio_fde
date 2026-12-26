@@ -13,13 +13,13 @@ import logging
 import time
 from dataclasses import asdict, dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clock import now_utc
 from app.config import Settings, get_settings
 from app.ingestion.service import IngestResult, ingest_ndr
-from app.models import ReceivedVia, Tenant
+from app.models import Conversation, ReceivedVia, Tenant
 from app.tenants import tenant_api_key
 from app.tms.errors import TMSError
 from app.tms.registry import TMSClientFactory
@@ -36,6 +36,7 @@ class PollStats:
     skipped: int = 0  # not created for other reasons (allowlist, out of pilot, suppressed, closed)
     errors: int = 0
     duration_s: float = 0.0
+    backlog_full: bool = False  # ≥ POLL_MAX_OPEN_CONVERSATIONS open: freshness check only
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -61,12 +62,20 @@ async def poll_tenant(
     started = time.perf_counter()
     error: str | None = None
 
+    async with session_factory() as session:
+        open_now = await open_conversations(session, tenant)
+    stats.backlog_full = open_now >= settings.poll_max_open_conversations
+    # A full backlog: read page 1 only (proves the key and the TMS still work) and ingest nothing.
+    max_pages = 1 if stats.backlog_full else settings.poll_max_pages
+
     client = factory.get(tenant_api_key(tenant))
     pages_before = client.metrics.requests
     try:
         # iter_ndrs uses BACKGROUND priority, so polling can't starve live conversations.
-        async for ndr in client.iter_ndrs(status="open", per_page=50, max_pages=settings.poll_max_pages):
+        async for ndr in client.iter_ndrs(status="open", per_page=50, max_pages=max_pages):
             stats.seen += 1
+            if stats.backlog_full:
+                continue
             if allow is not None and ndr.brand not in allow:
                 stats.skipped += 1
                 continue
@@ -102,6 +111,18 @@ async def poll_tenant(
             await session.commit()
     log.info("poll_done", extra={"fields": {"tenant_id": str(tenant.id), **stats.as_dict()}})
     return stats
+
+
+async def open_conversations(session: AsyncSession, tenant: Tenant) -> int:
+    """Conversations still in progress (not resolved, not closed) for this tenant."""
+    q = (
+        select(func.count())
+        .select_from(Conversation)
+        .where(
+            Conversation.tenant_id == tenant.id, Conversation.closed_at.is_(None), Conversation.resolved_at.is_(None)
+        )
+    )
+    return (await session.execute(q)).scalar_one()
 
 
 async def poll_all_tenants(

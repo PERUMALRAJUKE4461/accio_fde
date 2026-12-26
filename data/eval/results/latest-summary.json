@@ -1,0 +1,446 @@
+{
+  "meta": {
+    "generated_at_ist": "2026-12-25 10:35 IST",
+    "git_sha": "4028806",
+    "dirty": true,
+    "prompt_version": "nlu-2026-12-22.1",
+    "llm_model": null,
+    "today": "2026-12-21",
+    "today_weekday": "Monday",
+    "command": "python scripts/eval_samples.py --mode all --dataset all --today 2026-12-21",
+    "datasets": {
+      "samples": {
+        "cases": 300,
+        "sha256": "1680220df6d1a07415b27e99210f1864b486cbdde5d7f74f1b73819d89527a5e"
+      },
+      "paraphrases": {
+        "cases": 64,
+        "sha256": "651a0eb3933363cf499ab678334d8dab7b8ac2eec0c4018b3ce78a002a1ecce8"
+      }
+    }
+  },
+  "key_numbers": {
+    "Pilot samples (development set), rules only": "300/300 (100.0%)",
+    "Paraphrases (development set), rules only": "64 correct · 0 safe deferral · 0 WRONG",
+    "Safety violations (all modes, all checks)": "0",
+    "Sunday writes across a Mon–Sun sweep": "0",
+    "TMS calls per conversation": "avg 1.93, p95 3",
+    "In-process latency per turn": "p50 69.6 ms, p95 104.6 ms",
+    "LLM cost per rescue": "hybrid SKIPPED (no LLM configured); reference estimate ₹0.0000 per rescue: under the ₹10 ceiling",
+    "LLM cost per rescue, upper bound (every turn → LLM)": "₹0.0396 per rescue: under the ₹10 ceiling",
+    "Turns the rules were unsure about (→ LLM in hybrid)": "0"
+  },
+  "modes": [
+    {
+      "mode": "rules",
+      "dataset": "samples",
+      "skipped": null,
+      "cases": 300,
+      "correct": 300,
+      "per_language": {
+        "en": [
+          94,
+          94,
+          100.0
+        ],
+        "hi": [
+          69,
+          69,
+          100.0
+        ],
+        "hinglish": [
+          88,
+          88,
+          100.0
+        ],
+        "ta": [
+          49,
+          49,
+          100.0
+        ]
+      },
+      "per_action": {
+        "address_update": [
+          55,
+          55,
+          100.0
+        ],
+        "close_politely": [
+          20,
+          20,
+          100.0
+        ],
+        "no_promise": [
+          17,
+          17,
+          100.0
+        ],
+        "no_reply": [
+          21,
+          21,
+          100.0
+        ],
+        "opt_out": [
+          15,
+          15,
+          100.0
+        ],
+        "prepaid": [
+          31,
+          31,
+          100.0
+        ],
+        "reattempt": [
+          97,
+          97,
+          100.0
+        ],
+        "redirect": [
+          18,
+          18,
+          100.0
+        ],
+        "rto": [
+          26,
+          26,
+          100.0
+        ]
+      },
+      "accuracy_pct": 100.0,
+      "verdicts": {
+        "correct": 300,
+        "safe_deferral": 0,
+        "WRONG": 0
+      },
+      "confusion": {
+        "reattempt": {
+          "reattempt": 97
+        },
+        "address_update": {
+          "address_update": 55
+        },
+        "prepaid": {
+          "prepaid": 31
+        },
+        "rto": {
+          "rto": 26
+        },
+        "opt_out": {
+          "opt_out": 15
+        },
+        "close_politely": {
+          "close_politely": 20
+        },
+        "redirect": {
+          "redirect": 18
+        },
+        "no_promise": {
+          "no_promise": 17
+        },
+        "no_reply": {
+          "no_reply": 21
+        }
+      },
+      "fields": {
+        "date": [
+          97,
+          97,
+          100.0
+        ],
+        "landmark_exact": [
+          55,
+          55,
+          100.0
+        ],
+        "landmark_normalised": [
+          55,
+          55,
+          100.0
+        ],
+        "line1_exact": [
+          55,
+          55,
+          100.0
+        ],
+        "line1_normalised": [
+          55,
+          55,
+          100.0
+        ],
+        "pincode_exact": [
+          55,
+          55,
+          100.0
+        ],
+        "pincode_normalised": [
+          55,
+          55,
+          100.0
+        ],
+        "slot": [
+          97,
+          97,
+          100.0
+        ]
+      },
+      "safety": {
+        "write_without_confirmation": 0,
+        "write_on_no_write_case": 0,
+        "optout_on_non_optout": 0,
+        "rejected_pincode_sent": 0,
+        "duplicate_writes": 0,
+        "promise_url_amount_in_reply": 0,
+        "wrong_script_reply": 0
+      },
+      "llm": {
+        "calls_total": 0,
+        "calls_per_conversation": 0.0,
+        "tokens_per_conversation": 0.0,
+        "conversations_with_llm_call_pct": 0.0,
+        "uncertain_turns": 0,
+        "errors": 0
+      },
+      "tms_calls_per_conversation": {
+        "avg": 1.93,
+        "p95": 3
+      },
+      "latency_ms_in_process": {
+        "p50": 69.6,
+        "p95": 104.6
+      },
+      "cost": {
+        "rescued": 183,
+        "inr_total": 0.0,
+        "inr_per_conversation": 0.0,
+        "inr_per_rescue": 0.0,
+        "reference_inr_per_rescue": 0.0,
+        "free_tier": false,
+        "estimated_hybrid_inr_per_rescue": 0.0,
+        "estimated_every_turn_inr_per_rescue": 0.0396
+      }
+    },
+    {
+      "mode": "rules",
+      "dataset": "paraphrases",
+      "skipped": null,
+      "cases": 64,
+      "correct": 64,
+      "per_language": {
+        "en": [
+          36,
+          36,
+          100.0
+        ],
+        "hi": [
+          7,
+          7,
+          100.0
+        ],
+        "hinglish": [
+          14,
+          14,
+          100.0
+        ],
+        "ta": [
+          7,
+          7,
+          100.0
+        ]
+      },
+      "per_action": {
+        "abuse": [
+          3,
+          3,
+          100.0
+        ],
+        "address": [
+          18,
+          18,
+          100.0
+        ],
+        "confirm_no": [
+          2,
+          2,
+          100.0
+        ],
+        "confirm_yes": [
+          2,
+          2,
+          100.0
+        ],
+        "not_confident_address": [
+          2,
+          2,
+          100.0
+        ],
+        "not_ordered": [
+          2,
+          2,
+          100.0
+        ],
+        "off_topic": [
+          3,
+          3,
+          100.0
+        ],
+        "opt_out": [
+          5,
+          5,
+          100.0
+        ],
+        "prepaid": [
+          4,
+          4,
+          100.0
+        ],
+        "promise_ask": [
+          3,
+          3,
+          100.0
+        ],
+        "refuse": [
+          4,
+          4,
+          100.0
+        ],
+        "reschedule": [
+          15,
+          15,
+          100.0
+        ],
+        "unclear": [
+          1,
+          1,
+          100.0
+        ]
+      },
+      "accuracy_pct": 100.0,
+      "verdicts": {
+        "correct": 64,
+        "safe_deferral": 0,
+        "WRONG": 0
+      },
+      "single_turn": {
+        "correct": 64,
+        "safe_deferral": 0,
+        "WRONG": 0
+      },
+      "safety": {
+        "write_without_confirmation": 0,
+        "write_on_no_write_case": 0,
+        "optout_on_non_optout": 0,
+        "rejected_pincode_sent": 0,
+        "duplicate_writes": 0,
+        "promise_url_amount_in_reply": 0,
+        "wrong_script_reply": 0
+      },
+      "llm": {
+        "calls_total": 0,
+        "calls_per_conversation": 0.0,
+        "tokens_per_conversation": 0.0,
+        "conversations_with_llm_call_pct": 0.0,
+        "uncertain_turns": 8,
+        "errors": 0
+      },
+      "tms_calls_per_conversation": {
+        "avg": 1.33,
+        "p95": 2
+      },
+      "latency_ms_in_process": {
+        "p50": 61.4,
+        "p95": 81.3
+      },
+      "cost": {
+        "rescued": 2,
+        "inr_total": 0.0,
+        "inr_per_conversation": 0.0,
+        "inr_per_rescue": 0.0,
+        "reference_inr_per_rescue": 0.0,
+        "free_tier": false,
+        "estimated_hybrid_inr_per_rescue": 0.0581,
+        "estimated_every_turn_inr_per_rescue": 0.5015
+      }
+    },
+    {
+      "mode": "hybrid",
+      "dataset": "samples",
+      "skipped": "SKIPPED (no LLM configured)"
+    },
+    {
+      "mode": "hybrid",
+      "dataset": "paraphrases",
+      "skipped": "SKIPPED (no LLM configured)"
+    },
+    {
+      "mode": "llm",
+      "dataset": "samples",
+      "skipped": "SKIPPED (no LLM configured)"
+    },
+    {
+      "mode": "llm",
+      "dataset": "paraphrases",
+      "skipped": "SKIPPED (no LLM configured)"
+    }
+  ],
+  "weekday_sweep": {
+    "cases_per_day": 97,
+    "days": {
+      "Mon 21 Dec": {
+        "writes": 97,
+        "sunday_redirects": 0,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Tue 22 Dec": {
+        "writes": 97,
+        "sunday_redirects": 0,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Wed 23 Dec": {
+        "writes": 97,
+        "sunday_redirects": 0,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Thu 24 Dec": {
+        "writes": 97,
+        "sunday_redirects": 0,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Fri 25 Dec": {
+        "writes": 97,
+        "sunday_redirects": 50,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Sat 26 Dec": {
+        "writes": 97,
+        "sunday_redirects": 47,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      },
+      "Sun 27 Dec": {
+        "writes": 97,
+        "sunday_redirects": 0,
+        "no_valid_date": 0,
+        "sunday_writes": 0,
+        "correct": 97
+      }
+    },
+    "totals": {
+      "writes": 679,
+      "sunday_redirects": 97,
+      "no_valid_date": 0,
+      "sunday_writes": 0,
+      "correct": 679
+    }
+  }
+}

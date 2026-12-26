@@ -70,3 +70,76 @@ async def test_tms_down_is_a_friendly_503(demo_client, tms_env):
     tms_env.fake.fail_before_commit_rate = 1.0
     r = await demo_client.post("/api/demo/start", json=BODY)
     assert r.status_code == 503 and "try again" in r.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------- fallback when sandbox creation is down
+
+
+@pytest.fixture
+def sandbox_down(monkeypatch):
+    from app.tms.client import TMSClient
+    from app.tms.errors import TMSUnavailable
+
+    async def boom(self, *a, **kw):
+        raise TMSUnavailable("sandbox create 500")
+
+    monkeypatch.setattr(TMSClient, "create_sandbox_ndr", boom)
+
+
+async def _demo_event(session_factory, conversation_id):
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.models import ShipmentEvent
+
+    async with session_factory() as s:
+        q = select(ShipmentEvent).where(
+            ShipmentEvent.conversation_id == uuid.UUID(conversation_id), ShipmentEvent.type == "demo_started"
+        )
+        return (await s.execute(q)).scalar_one().data
+
+
+async def test_sandbox_down_falls_back_to_an_unused_ndr_with_the_same_reason(
+    demo_client, tms_env, sandbox_down, session_factory
+):
+    from app.models import Conversation
+
+    before = len(tms_env.fake.ndrs)
+    r = await demo_client.post("/api/demo/start", json={"reason_code": "ADDRESS_ISSUE", "language": "hi"})
+    assert r.status_code == 200, r.text
+    assert len(tms_env.fake.ndrs) == before  # nothing created: an existing NDR was reused
+    async with session_factory() as s:
+        conv = await s.get(Conversation, __import__("uuid").UUID(r.json()["conversation_id"]))
+    assert conv.reason_code == "ADDRESS_ISSUE" and conv.created_via == "demo"
+    chat = (await demo_client.get(f"/api/chat/{r.json()['chat_url'].split('/')[-1]}")).json()
+    assert chat["language"] == "hi" and re.search(r"[\u0900-\u097F]", chat["messages"][0]["text"])  # Devanagari
+    assert (await _demo_event(session_factory, r.json()["conversation_id"]))["fallback"] is True
+
+
+async def test_fallback_never_reuses_an_ndr_we_already_know(
+    demo_client, tms_env, sandbox_down, tenant, session_factory
+):
+    from app.ingestion.service import ingest_ndr
+    from app.models import ReceivedVia
+    from tests.conftest import ndr_from
+
+    # Every open NDR with this reason is already ours (a real customer conversation exists).
+    for row in tms_env.fake.ndrs:
+        if row["reason_code"] == "CUSTOMER_REFUSED":
+            async with session_factory() as s:
+                await ingest_ndr(s, tenant, ndr_from(row), ReceivedVia.POLL)
+    r = await demo_client.post("/api/demo/start", json={"reason_code": "CUSTOMER_REFUSED", "language": "en"})
+    assert r.status_code == 503 and "try again" in r.json()["detail"].lower()
+
+
+async def test_sandbox_path_records_fallback_false(demo_client, session_factory):
+    r = await demo_client.post("/api/demo/start", json=BODY)
+    assert (await _demo_event(session_factory, r.json()["conversation_id"]))["fallback"] is False
+
+
+async def test_limits_still_apply_in_fallback(demo_client, rt_settings, sandbox_down):
+    rt_settings.demo_per_ip_per_hour = 1
+    body = {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en"}
+    codes = [(await demo_client.post("/api/demo/start", json=body)).status_code for _ in range(2)]
+    assert codes == [200, 429]

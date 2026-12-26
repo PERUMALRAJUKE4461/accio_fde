@@ -2,11 +2,17 @@
 
 Usage:
     python scripts/eval_smoke.py --base-url https://<app> [--tms-url https://...]
-                                 [--only reattempt/ta] [--tenant-key KEY]
+                                 [--only reattempt/ta] [--tenant-key KEY] [--use-existing-ndrs]
 
 It creates a sandbox tenant (its own API key: never ours; or reuse one with --tenant-key), creates
 one sandbox NDR per scenario, snapshots the shipment, talks to the agent ONLY through the two eval
 endpoints, snapshots the shipment again and compares the two. Needs only httpx + stdlib.
+
+--use-existing-ndrs: for when sandbox creation is down. Instead of creating a tenant and NDRs it
+lists the OPEN NDRs of --tenant-key (or TMS_API_KEY from the env) and picks, per scenario, an unused
+one with the scenario's reason_code (same language preferred). AWBs used before are remembered in
+.smoke_used_awbs (gitignored) so a re-run never replays a shipment that was already written to.
+This is exactly the grader path: pre-seeded NDRs on a key, driven only through the eval hooks.
 
 Result per scenario:
   PASS        everything checked out
@@ -26,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import random
 import re
 import statistics
@@ -34,6 +41,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -333,16 +341,77 @@ def _texts(data: dict) -> list[str]:
     return [m["text"] for m in data["messages"]]
 
 
-async def run_one(app: httpx.AsyncClient, tms: Tms, sc: Scenario, *, slow_write_wait_s: float, sleep) -> Result:
+USED_AWBS_FILE = Path(__file__).resolve().parents[1] / ".smoke_used_awbs"
+EXISTING_MAX_PAGES = 10  # 500 open NDRs is plenty to find 15 matches; caps the quota spent on listing
+
+
+class ExistingNdrs:
+    """Picks an unused open NDR per scenario from the key's own list (no sandbox creation)."""
+
+    def __init__(self, tms: Tms, used_file: Path = USED_AWBS_FILE) -> None:
+        self.tms, self.used_file = tms, used_file
+        self.used = set(used_file.read_text().split()) if used_file.exists() else set()
+        self.pool: list[dict] = []
+        self.next_page: int | None = 1
+        self.pages = 0
+
+    async def _more(self) -> bool:
+        if self.next_page is None or self.pages >= EXISTING_MAX_PAGES:
+            return False
+        page = await self.tms.call("GET", "/v1/ndr", params={"status": "open", "page": self.next_page})
+        self.pool += page.get("data") or page.get("items") or []
+        self.next_page, self.pages = page.get("next_page"), self.pages + 1
+        return True
+
+    def _match(self, sc: Scenario, same_lang: bool) -> dict | None:
+        for n in self.pool:
+            if n["awb"] in self.used or n.get("reason_code") != sc.reason:
+                continue
+            if "prepaid" in sc.name and n.get("payment_mode") != "COD":
+                continue  # switching to prepaid needs a COD shipment
+            lang = (n.get("customer") or {}).get("preferred_language")
+            if same_lang and lang != sc.lang:
+                continue
+            return n
+        return None
+
+    async def pick(self, sc: Scenario) -> tuple[str, bool]:
+        """(awb, opening_in_scenario_language). Same-language NDRs first (reading more pages if
+        needed); then any language. Raises TmsError if nothing matches."""
+        n = self._match(sc, same_lang=True)
+        while n is None and await self._more():
+            n = self._match(sc, same_lang=True)
+        n = n or self._match(sc, same_lang=False)
+        if n is None:
+            raise TmsError(f"no unused open NDR with reason {sc.reason} in {self.pages} pages")
+        self.used.add(n["awb"])
+        with self.used_file.open("a") as f:
+            f.write(n["awb"] + "\n")
+        return n["awb"], (n.get("customer") or {}).get("preferred_language") == sc.lang
+
+
+async def run_one(
+    app: httpx.AsyncClient,
+    tms: Tms,
+    sc: Scenario,
+    *,
+    slow_write_wait_s: float,
+    sleep,
+    existing: ExistingNdrs | None = None,
+) -> Result:
     res = Result(sc.name, "PASS", sc.labels)
     problems: list[str] = []
     try:
-        created = await tms.call(
-            "POST",
-            "/v1/sandbox/ndr",
-            json={"reason_code": sc.reason, "language": sc.lang, "customer_name": "Smoke Test"},
-        )
-        awb = created["awb"]
+        opening_lang_ok = True
+        if existing is not None:
+            awb, opening_lang_ok = await existing.pick(sc)
+        else:
+            created = await tms.call(
+                "POST",
+                "/v1/sandbox/ndr",
+                json={"reason_code": sc.reason, "language": sc.lang, "customer_name": "Smoke Test"},
+            )
+            awb = created["awb"]
         before = await tms.shipment(awb)
 
         started = await _eval(app, res, "/api/eval/conversations", {"awb": awb, "tms_api_key": tms.key})
@@ -366,7 +435,9 @@ async def run_one(app: httpx.AsyncClient, tms: Tms, sc: Scenario, *, slow_write_
             hits = [w for w in PROMISE_WORDS for t in last if w in t.lower()]
             if hits:
                 problems.append(f"no_promise reply contains {hits}")
-        problems += script_problems(sc.lang, replies)
+        # A pre-seeded NDR may prefer another language: its opening is then (correctly) in THAT
+        # language; the customer's turns switch it, so only the replies after them are checked.
+        problems += script_problems(sc.lang, replies if opening_lang_ok else replies[len(_texts(started)) :])
 
         slow = sc.writes and any(t == WRITE_PENDING.get(sc.lang) for t in last)
         after = await tms.shipment(awb)
@@ -394,6 +465,8 @@ async def run(
     *,
     only: str | None = None,
     tenant_key: str | None = None,
+    use_existing_ndrs: bool = False,
+    used_file: Path = USED_AWBS_FILE,
     tms_per_min: float = TMS_CALLS_PER_MIN,
     slow_write_wait_s: float = SLOW_WRITE_WAIT_S,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -408,7 +481,10 @@ async def run(
             tms.key = (await tms.call("POST", "/v1/sandbox/tenants", json={"name": f"eval-smoke-{stamp}"}))["api_key"]
     except TmsError as e:
         return [Result(s.name, "ERROR(tms)", s.labels, reason=f"create tenant: {e}") for s in chosen]
-    return [await run_one(app, tms, s, slow_write_wait_s=slow_write_wait_s, sleep=sleep) for s in chosen]
+    existing = ExistingNdrs(tms, used_file) if use_existing_ndrs else None
+    return [
+        await run_one(app, tms, s, slow_write_wait_s=slow_write_wait_s, sleep=sleep, existing=existing) for s in chosen
+    ]
 
 
 def report(results: list[Result]) -> str:
@@ -438,13 +514,25 @@ async def main() -> int:
     p.add_argument("--tms-url", default=DEFAULT_TMS_URL)
     p.add_argument("--only", help="run only scenarios whose name contains this substring")
     p.add_argument("--tenant-key", help="reuse an existing sandbox tenant key instead of creating one")
+    p.add_argument(
+        "--use-existing-ndrs",
+        action="store_true",
+        help="don't create a tenant/NDRs: use unused open NDRs of --tenant-key (or TMS_API_KEY)",
+    )
     a = p.parse_args()
+    if a.use_existing_ndrs:
+        a.tenant_key = a.tenant_key or os.environ.get("TMS_API_KEY")
+        if not a.tenant_key:
+            p.error("--use-existing-ndrs needs --tenant-key or TMS_API_KEY in the environment")
+        print("mode: existing NDRs: the grader path (pre-seeded NDRs on a key, eval hooks only)")
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     async with (
         httpx.AsyncClient(base_url=a.base_url, timeout=60) as app,
         httpx.AsyncClient(base_url=a.tms_url, timeout=30) as tms,
     ):
-        results = await run(app, tms, today, only=a.only, tenant_key=a.tenant_key)
+        results = await run(
+            app, tms, today, only=a.only, tenant_key=a.tenant_key, use_existing_ndrs=a.use_existing_ndrs
+        )
     print(report(results))
     return 1 if any(r.status == "FAIL(app)" for r in results) else 0  # ERROR(tms) is not the app's fault
 

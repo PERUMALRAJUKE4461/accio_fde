@@ -102,3 +102,29 @@ async def test_script_tms_calls_retry_5xx_and_honour_retry_after():
     )
     with pytest.raises(eval_smoke.TmsError, match="after 3 attempts"):
         await always_500.call("GET", "/v1/shipments/X")
+
+
+async def test_smoke_existing_ndr_mode_all_pass_with_the_primary_key(app_client, tms_env, fake_llm, tenant, tmp_path):
+    """--use-existing-ndrs: no sandbox creation; pre-seeded NDRs on OUR (primary) key, driven only
+    through the eval hooks. Needs eval ownership by created_via (a primary-tenant key used to 404)."""
+    from tests.conftest import PRIMARY_KEY
+
+    tms_env.factory.limiters._kwargs["limit"] = 100_000
+    fake_llm.responses = good_model
+    today = tms_env.clock.today_ist()
+    for i, sc in enumerate(eval_smoke.scenarios(today)):  # one pre-seeded NDR per scenario
+        row = dict(tms_env.fake.ndrs[0], ndr_id=f"NDRPRE{i:03d}", awb=f"DLVPRE{i:04d}", reason_code=sc.reason,
+                   payment_mode="COD", status="open")  # fmt: skip
+        row["customer"] = {**row["customer"], "preferred_language": sc.lang, "phone": f"97000{i:05d}"}
+        row["address"] = dict(row["address"])
+        tms_env.fake._add_ndr(row)
+    used = tmp_path / ".smoke_used_awbs"
+    async with httpx.AsyncClient(transport=tms_env.fake.transport, base_url="https://tms.test") as tms:
+        results = await eval_smoke.run(
+            app_client, tms, today, tenant_key=PRIMARY_KEY, use_existing_ndrs=True, used_file=used,
+            tms_per_min=0, slow_write_wait_s=0, sleep=_no_sleep,
+        )  # fmt: skip
+    print("\n" + eval_smoke.report(results))
+    assert [(r.name, r.status, r.reason) for r in results if r.status != "PASS"] == []
+    assert len(set(used.read_text().split())) == len(results)  # one fresh AWB per scenario, remembered
+    assert tms_env.fake.calls_by_path.get("/v1/sandbox/ndr", 0) == 0  # nothing created

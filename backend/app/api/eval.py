@@ -70,6 +70,7 @@ def _rate_limit(request: Request, rt: Runtime = Depends(get_runtime)) -> None:
 
 def _new_conversation(tenant: Tenant, ndr: NdrEvent, opted_out: bool, now) -> Conversation:
     return Conversation(
+        created_via=ReceivedVia.EVAL.value,
         tenant_id=tenant.id,
         ndr_event_id=ndr.id,
         awb=ndr.awb,
@@ -132,7 +133,9 @@ async def start_conversation(
             .scalars()
             .first()
         )
-        if result == IngestResult.SUPPRESSED_OPTED_OUT or (result == IngestResult.CREATED and open_conv):
+        if result == IngestResult.SUPPRESSED_OPTED_OUT or (
+            result == IngestResult.CREATED and open_conv and open_conv.created_via == ReceivedVia.EVAL.value
+        ):
             conv = open_conv or newest  # ingest just created it (NEW, or SUPPRESSED for an opted-out phone)
         else:
             # Grader re-test of the same AWB (or an NDR the TMS already closed): start fresh. The old
@@ -187,10 +190,10 @@ async def send_message(
         row = (
             await s.execute(
                 select(Conversation.id)
-                .join(Tenant, Tenant.id == Conversation.tenant_id)
-                # Only EVAL conversations: this route is unauthenticated, so it must never be able
-                # to drive a real customer's conversation, even with a leaked id.
-                .where(Conversation.id == conv_id, Tenant.kind == TenantKind.EVAL.value)
+                # Only conversations the eval START hook created: this route is unauthenticated, so
+                # it must never drive a polled/demo customer's conversation, even with a leaked id.
+                # (Ownership follows created_via, not the tenant: a grader may use our primary key.)
+                .where(Conversation.id == conv_id, Conversation.created_via == ReceivedVia.EVAL.value)
             )
         ).first()
     if row is None:

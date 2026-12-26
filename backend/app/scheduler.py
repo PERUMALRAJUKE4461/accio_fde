@@ -12,6 +12,7 @@ import asyncio
 import logging
 import random
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,8 +21,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.clock import now_utc
+from app.tms import meter
 
 log = logging.getLogger("app.scheduler")
+TMS_WINDOW_S = 600.0  # tms_calls_per_min is averaged over the last 10 minutes of runs
 
 JobFn = Callable[[], Awaitable[object]]
 
@@ -38,6 +41,15 @@ class JobState:
     last_ok_at: datetime | None = None
     last_error: str | None = None
     last_duration_s: float | None = None
+    last_tms_calls: int = 0
+    tms_calls_total: int = 0
+    # (monotonic time, TMS calls) per run, for a rolling quota view in /api/ops/scheduler.
+    _tms_window: deque = field(default_factory=deque, repr=False)
+
+    def tms_calls_per_min(self, now: float) -> float:
+        while self._tms_window and now - self._tms_window[0][0] > TMS_WINDOW_S:
+            self._tms_window.popleft()
+        return round(sum(n for _, n in self._tms_window) / (TMS_WINDOW_S / 60), 2)
 
     def status(self) -> dict:
         return {
@@ -49,6 +61,10 @@ class JobState:
             "last_ok_at": self.last_ok_at.isoformat() if self.last_ok_at else None,
             "last_error": self.last_error,
             "last_duration_s": self.last_duration_s,
+            "last_tms_calls": self.last_tms_calls,
+            "tms_calls_total": self.tms_calls_total,
+            # Average over the last 10 minutes; compare with the key's 30 calls/min.
+            "tms_calls_per_min": self.tms_calls_per_min(time.monotonic()),
         }
 
 
@@ -102,7 +118,8 @@ class Scheduler:
             job.last_run_at = now_utc()
             job.runs += 1
             try:
-                await job.fn()
+                with meter.job_metering() as tms_calls:
+                    await job.fn()
                 job.last_ok_at = now_utc()
                 job.last_error = None
             except asyncio.CancelledError:
@@ -112,6 +129,9 @@ class Scheduler:
                 log.exception("job_failed", extra={"fields": {"job": name}})
             finally:
                 job.last_duration_s = round(time.perf_counter() - started, 3)
+                job.last_tms_calls = tms_calls[0]
+                job.tms_calls_total += tms_calls[0]
+                job._tms_window.append((time.monotonic(), tms_calls[0]))
                 # shield: even if we're being cancelled, release the lock before the connection goes.
                 await asyncio.shield(conn.execute(text("SELECT pg_advisory_unlock(hashtext(:n))"), {"n": name}))
             return True

@@ -295,6 +295,7 @@ class TMSClient:
         awb: str | None = None,
         *,
         priority: Priority = "background",
+        budget_s: float | None = None,
     ) -> NDRPage:
         # probe step_04: the server caps per_page at 50 (asking for 200 returns 50). Clamp so
         # page-number maths on our side matches what the server actually serves.
@@ -303,7 +304,7 @@ class TMSClient:
             params["status"] = status
         if awb:
             params["awb"] = awb
-        resp = await self._request("GET", "/v1/ndr", params=params, priority=priority)
+        resp = await self._request("GET", "/v1/ndr", params=params, priority=priority, budget_s=budget_s)
         return parse_ndr_page(resp.json())
 
     async def iter_ndrs(

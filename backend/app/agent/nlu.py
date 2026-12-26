@@ -37,6 +37,7 @@ from app.safety.pii import PIIVault, detokenize, has_token, mask_for_storage, to
 log = logging.getLogger("app.agent.nlu")
 
 MIN_LLM_CONFIDENCE = 0.6
+NLU_MODES = ("hybrid", "rules", "llm")
 _PINCODE = re.compile(r"^[1-9]\d{5}$")
 _MERGED_FIELDS = ("day_offset", "slot", "line1", "landmark", "pincode", "invalid_pincode")
 
@@ -62,10 +63,26 @@ async def interpret(
     llm_allowed: bool,
     customer_name: str | None,
     settings: Settings,
+    nlu_mode: str = "hybrid",
 ) -> tuple[NLUResult, LLMUsage | None]:
-    """Returns (nlu, usage). usage is None when the LLM was not needed at all."""
+    """Returns (nlu, usage). usage is None when the LLM was not needed at all.
+
+    nlu_mode exists for the offline evaluation (Module 9) to compare NLU quality; production
+    always runs "hybrid":
+      hybrid: rules first, the LLM only when the rules are unsure (the merge table above).
+      rules:  never call the LLM; an unsure parse takes the unclear/clarify path.
+      llm:    the LLM interprets EVERY message, except an explicit STOP, which stays a
+              deterministic hard rule. Core still demands the confirm step before any write.
+    """
+    if nlu_mode not in NLU_MODES:
+        raise ValueError(f"unknown nlu_mode {nlu_mode!r}")
     rules = parse(text, conv, ctx)
-    if rules.confidence == "certain":
+    if nlu_mode == "rules":
+        return rules, None
+    llm_only = nlu_mode == "llm"
+    if llm_only and rules.intent == Intent.OPT_OUT and rules.confidence == "certain":
+        return rules, None  # strict STOP is never left to a model (PLAN §1b trap 1)
+    if rules.confidence == "certain" and not llm_only:
         return rules, None  # ₹0 and no PII leaves the server
     if llm is None:
         return rules, LLMUsage(error="disabled")
@@ -107,6 +124,12 @@ async def interpret(
     llm_nlu = to_nlu(resp.data, vault, text, today)
     if llm_nlu is None:
         return rules, replace(usage, error="invalid_output")
+    if llm_only:
+        # The model's reading alone (that is what this mode measures), with the one hard rule the
+        # merge also applies: a model-only opt-out asks the customer to send STOP.
+        if llm_nlu.intent == Intent.OPT_OUT:
+            llm_nlu = replace(llm_nlu, intent=Intent.CONFIRM_OPTOUT_NEEDED)
+        return llm_nlu, usage
     return merge(rules, llm_nlu), usage
 
 

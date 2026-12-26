@@ -127,6 +127,7 @@ async def _ingest(session: AsyncSession, tenant: Tenant, ndr: NDREvent, via: Rec
         reason_code=ndr.reason_code,
         state=ConvState.SUPPRESSED if opted_out else ConvState.NEW,
         language=ndr.customer.preferred_language,
+        created_via=via.value,
         started_at=now,
         opted_out=opted_out,
         closed_at=now if opted_out else None,

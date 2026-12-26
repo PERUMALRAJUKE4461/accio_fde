@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 from app.agent.orchestrator import Runtime, handle
 from app.agent.types import ReminderDue, Start
 from app.clock import in_quiet_hours
-from app.models import BrandConfig, Conversation, ConvState, Tenant, TenantKind
+from app.models import BrandConfig, Conversation, ConvState, ReceivedVia, Tenant, TenantKind
 
 log = logging.getLogger("app.agent.jobs")
 JOB_BUDGET_S = 20.0
@@ -37,9 +37,11 @@ async def send_openings(rt: Runtime, *, batch: int = 20) -> int:
                     .where(
                         Conversation.state == ConvState.NEW.value,
                         Conversation.closed_at.is_(None),
-                        # Eval conversations are opened synchronously by the hook; a job racing it
-                        # would steal the opening the grader is waiting for.
+                        # Eval and demo conversations are opened synchronously by their hook; a job
+                        # racing it would steal the opening the caller is waiting for (and the demo
+                        # opens in the visitor's chosen language).
                         Tenant.kind != TenantKind.EVAL.value,
+                        Conversation.created_via.not_in((ReceivedVia.EVAL.value, ReceivedVia.DEMO.value)),
                     )
                     .order_by(Conversation.created_at)
                     .limit(batch)

@@ -20,3 +20,9 @@ frontend/playwright-report/
 .neon
 .env.neon
 .env.railway
+
+# Offline evaluation output (scripts/eval_samples.py): per-case results stay local; the small
+# aggregated summary is committed and linked from the README.
+data/eval/results/*
+!data/eval/results/latest-summary.json
+.smoke_used_awbs

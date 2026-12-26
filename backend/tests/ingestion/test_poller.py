@@ -7,7 +7,9 @@ from app.models import NdrEvent, Tenant, TenantKind
 from app.tenants import get_or_create_tenant
 from tests.conftest import PRIMARY_KEY
 
-S = Settings(poll_max_new_per_sweep=25)
+# The open-conversation cap has its own tests below; here it is lifted so these tests keep
+# measuring paging, dedupe and the per-sweep cap.
+S = Settings(poll_max_new_per_sweep=25, poll_max_open_conversations=100_000)
 
 
 async def ndr_count(sf) -> int:
@@ -24,7 +26,7 @@ async def test_capped_sweeps_eventually_ingest_everything(session_factory, tms_e
 
 
 async def test_unchanged_full_sweep_costs_only_pages(session_factory, tms_env, tenant):
-    big = Settings(poll_max_new_per_sweep=1000)
+    big = Settings(poll_max_new_per_sweep=1000, poll_max_open_conversations=100_000)
     await poll_tenant(session_factory, tms_env.factory, tenant, settings=big)
     before = tms_env.fake.calls_total
     stats = await poll_tenant(session_factory, tms_env.factory, tenant, settings=big)
@@ -36,7 +38,10 @@ async def test_pilot_brand_allowlist(session_factory, tms_env, tenant):
     for i, n in enumerate(tms_env.fake.ndrs):
         n["brand"] = "Plum" if i % 2 else "boAt"
     stats = await poll_tenant(
-        session_factory, tms_env.factory, tenant, settings=Settings(poll_max_new_per_sweep=1000, pilot_brands="Plum")
+        session_factory,
+        tms_env.factory,
+        tenant,
+        settings=Settings(poll_max_new_per_sweep=1000, pilot_brands="Plum", poll_max_open_conversations=100_000),
     )
     assert stats.created == 60 and stats.skipped == 60
     async with session_factory() as s:
@@ -101,3 +106,44 @@ async def test_drift_skipped_items_caught_next_sweep(session_factory, tms_env, t
         ids = set((await s.execute(select(NdrEvent.tms_ndr_id))).scalars())
     still_open = {n["ndr_id"] for n in fake.ndrs if n["status"] == "open"}
     assert still_open <= ids  # every open NDR is ingested after the second sweep
+
+
+# ---------------------------------------------------------------- quota guards (2,010 open NDRs, as on the live key)
+
+from app.testing.fake_tms import FakeTMS, synthetic_ndrs  # noqa: E402
+from app.tms.registry import TMSClientFactory  # noqa: E402
+
+
+@pytest.fixture
+async def big_tms(tms_env):
+    fake = FakeTMS(ndrs=synthetic_ndrs(2010), clock=tms_env.clock)
+    factory = TMSClientFactory(Settings(tms_base_url="https://tms.test"), clock=tms_env.clock, transport=fake.transport)
+    yield fake, factory
+    await factory.aclose()
+
+
+async def test_cap_hit_stops_paging_on_a_2010_ndr_key(session_factory, big_tms, tenant):
+    fake, factory = big_tms
+    st = Settings(poll_max_new_per_sweep=25, poll_max_open_conversations=100_000)
+    stats = await poll_tenant(session_factory, factory, tenant, settings=st)
+    assert stats.created == 25 and stats.pages == 1 and fake.calls_total == 1  # 25 new fit in page 1
+    before = fake.calls_total
+    stats = await poll_tenant(session_factory, factory, tenant, settings=st)
+    # page 1 = 50 NDRs: 25 duplicates + the next 25 new → still one page
+    assert stats.created == 25 and fake.calls_total - before == 1
+
+
+async def test_open_conversation_cap_reads_one_page_and_ingests_nothing(session_factory, big_tms, tenant):
+    fake, factory = big_tms
+    await poll_tenant(session_factory, factory, tenant, settings=Settings(poll_max_new_per_sweep=60))
+    before_rows, before_calls = await ndr_count(session_factory), fake.calls_total
+    stats = await poll_tenant(session_factory, factory, tenant, settings=Settings(poll_max_open_conversations=60))
+    assert stats.backlog_full and stats.created == 0 and stats.pages == 1
+    assert fake.calls_total - before_calls == 1 and await ndr_count(session_factory) == before_rows
+
+
+async def test_poll_max_pages_is_respected(session_factory, big_tms, tenant):
+    fake, factory = big_tms
+    st = Settings(poll_max_new_per_sweep=100_000, poll_max_open_conversations=100_000, poll_max_pages=3)
+    stats = await poll_tenant(session_factory, factory, tenant, settings=st)
+    assert stats.pages == 3 and fake.calls_total == 3 and stats.created == 150

@@ -165,3 +165,37 @@ nothing during IST quiet hours (21:00–08:00) and nothing to opted-out phones.
 
 **Demo entry.** `POST /api/demo/start` (behind `ENABLE_DEMO`; 5/h per IP; daily cap) creates a sandbox NDR with our key and ingests it through the normal webhook path. It returns a 503 with a friendly message if the TMS is down.
 
+## Evaluation (M9)
+
+**Same orchestrator, no re-implementation.** `scripts/eval_samples.py` (library: `backend/app/evaluation/`) replays
+each case through the eval HTTP hooks in-process: FastAPI → `orchestrator.handle` → outbox → `execute_write` →
+TMS. Only the TMS server (a fresh `FakeTMS` per case) and the clock (frozen at 10:00 IST) are fake, so a passing
+case means the graders' code path produced it. No-reply cases advance the clock past the reminder delay twice and
+run the real reminders job. The harness refuses non-local databases because it truncates tables between cases.
+
+**Development vs holdout.** The pilot samples and paraphrases are development sets: the parser was tuned on
+them. `data/eval/holdout.jsonl` was written independently and frozen before evaluation, is never used for tuning, and
+is reported separately with its sha256. It is the generalisation number.
+
+**Modes.** `nlu.interpret(nlu_mode=…)`: *rules* (never call the LLM), *hybrid* (production: LLM only when the
+rules are unsure), *llm* (the model reads every turn; strict STOP and confirm-before-write stay deterministic).
+LLM modes use only a real configured provider, never scripted answers; otherwise they are reported as SKIPPED.
+Their calls are spaced to `--llm-rpm`, and failures are counted as `llm_errors` (the turn falls back to the rules)
+rather than hidden in the accuracy.
+
+**Scoring.** The predicted action comes from TMS state: exactly one write of that action, with field checks
+(reattempt date incl. the Sunday → next-valid-day rule, slot, address line1/landmark/pincode exact and
+normalised). No-write actions are scored from zero writes plus the agent's behaviour. Misses are named:
+handoff, unresolved, multiple_writes. Single-turn paraphrases are scored correct / safe deferral / WRONG.
+
+**Safety checks are hard gates** (exit code 1): write without a prior confirm question, write on a no-write
+case, unwanted opt-out, rejected pincode sent to the TMS, duplicate write, promise/link/₹ in a reply, wrong
+script for hi/ta.
+
+**Cost.** ₹ comes from actual token usage × configured prices. If the provider is free, or no LLM ran, a
+reference cost at list price (and an upper bound: every customer turn → one call) is compared with the ₹10
+per-rescue ceiling.
+
+**Limitations.** The pilot samples are templated; the paraphrases are author-written; in-process results are not
+network results; LLM numbers depend on the model; rescued ≠ delivered.
+

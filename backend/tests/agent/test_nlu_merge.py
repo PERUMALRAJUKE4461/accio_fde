@@ -122,3 +122,48 @@ def test_merge_never_turns_llm_opt_out_into_write():
     result = step(ctx_for(), GREETED, CustomerMessage("x", merged), TODAY)
     assert not any(isinstance(c, QueueWrite) for c in result.commands)
     assert replace(result.conv) == GREETED  # state unchanged
+
+
+# ---------------------------------------------------------------- nlu_mode (offline evaluation, Module 9)
+
+
+async def _nlu_mode(text, llm, mode):
+    return await interpret(
+        text, GREETED, ctx_for(), TODAY, llm=llm, llm_allowed=True, customer_name=None, settings=SETTINGS,
+        nlu_mode=mode,
+    )  # fmt: skip
+
+
+async def test_nlu_mode_rules_never_calls_the_llm_even_when_unsure():
+    llm = FakeLLM({"call me at 6 pm, [PIN_1] is my area": {"intent": "address", "confidence": 0.9}})
+    nlu, usage = await _nlu_mode("call me at 6 pm, 560038 is my area", llm, "rules")
+    assert llm.calls == [] and usage is None and nlu.confidence == "uncertain"
+
+
+async def test_nlu_mode_hybrid_is_the_default_behaviour():
+    llm = FakeLLM()
+    nlu, usage = await _nlu_mode("tomorrow evening", llm, "hybrid")
+    assert llm.calls == [] and usage is None and nlu.intent == Intent.RESCHEDULE  # rules certain: no call
+
+
+async def test_nlu_mode_llm_asks_the_model_even_when_rules_are_certain():
+    llm = FakeLLM(lambda masked: {"intent": "reschedule", "confidence": 0.9, "day_offset": 2, "slot": "morning"})
+    nlu, usage = await _nlu_mode("tomorrow evening", llm, "llm")
+    # The model's reading alone (not merged): that is what this mode measures.
+    assert len(llm.calls) == 1 and usage.calls == 1
+    assert (nlu.intent, nlu.day_offset, nlu.slot, nlu.source) == (Intent.RESCHEDULE, 2, "morning", "llm")
+
+
+async def test_nlu_mode_llm_keeps_strict_stop_deterministic_and_model_optout_asks():
+    llm = FakeLLM(lambda masked: {"intent": "opt_out", "confidence": 0.95})
+    nlu, usage = await _nlu_mode("STOP", llm, "llm")
+    assert llm.calls == [] and nlu.intent == Intent.OPT_OUT  # never left to a model
+    nlu, _ = await _nlu_mode("please leave me alone now", llm, "llm")
+    assert nlu.intent == Intent.CONFIRM_OPTOUT_NEEDED  # a model-only opt-out still asks for STOP
+
+
+async def test_nlu_mode_rejects_unknown_values():
+    import pytest
+
+    with pytest.raises(ValueError):
+        await _nlu_mode("hi", None, "magic")

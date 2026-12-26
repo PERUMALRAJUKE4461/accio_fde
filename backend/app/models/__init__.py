@@ -109,6 +109,7 @@ class ReceivedVia(StrEnum):
     POLL = "poll"
     EVAL = "eval"
     SEED = "seed"
+    DEMO = "demo"
 
 
 ALL_ACTIONS = [a.value for a in WriteAction]
@@ -234,6 +235,9 @@ class Conversation(Base):
     collected_enc: Mapped[str | None] = mapped_column(Text)
     # TMS requests this conversation has cost (app.tms.meter); the per-key limit is 30/min.
     tms_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), default=0)
+    # Entry point that started it (a ReceivedVia value). The eval message hook only drives 'eval'
+    # conversations, and the openings job skips 'eval'/'demo' (their caller sends the opening).
+    created_via: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'poll'"))
     outcome_type: Mapped[str | None] = mapped_column(String(32))
     outcome_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     off_topic_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))

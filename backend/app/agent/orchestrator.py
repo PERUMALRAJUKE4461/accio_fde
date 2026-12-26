@@ -107,6 +107,7 @@ class Runtime:
     llm: LLMProvider | None
     settings: Settings
     clock: Clock
+    nlu_mode: str = "hybrid"  # production; the offline evaluation (Module 9) also runs rules/llm
     # Each handle() holds one DB connection for its advisory lock AND uses a second for its work,
     # for as long as TMS calls take (rate-limit waits included). Unbounded, N waiting customers
     # take N lock connections and starve the pool (found by test_eval_under_rate_limit).
@@ -208,7 +209,8 @@ async def _load(rt: Runtime, conversation_id: uuid.UUID) -> Loaded:
         reason_code=row.reason_code,
         courier_remark=ndr.courier_remark,
         city=ndr.city,
-        preferred_language=ndr.preferred_language,
+        # A demo visitor picked the language on the landing page: open in it, not the NDR's.
+        preferred_language=row.language if row.created_via == "demo" else ndr.preferred_language,
         current_pincode=ndr.pincode,
         allowed_actions=frozenset(brand.allowed_actions) if brand else defaults.allowed_actions,
         ops_contact=(brand.ops_contact if brand and brand.ops_contact else defaults.ops_contact),
@@ -370,6 +372,7 @@ async def _interpret(
                 llm_allowed=llm_allowed,
                 customer_name=L.customer_name,
                 settings=rt.settings,
+                nlu_mode=rt.nlu_mode,
             ),
             timeout=timeout,
         )

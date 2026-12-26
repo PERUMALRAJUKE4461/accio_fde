@@ -96,6 +96,7 @@ Step 2 only uses untouched GREETED conversations created by step 1. Re-running i
 | `POLL_INTERVAL_SECONDS` | `120` | NDR poller interval |
 | `POLL_MAX_PAGES` | `50` | Max list pages per sweep |
 | `POLL_MAX_NEW_PER_SWEEP` | `25` | Max new NDRs ingested per sweep (demo cost cap) |
+| `POLL_MAX_OPEN_CONVERSATIONS` | `60` | At this many open conversations a sweep reads 1 page and ingests nothing (saves TMS quota) |
 | `PILOT_BRANDS` | empty | Optional comma-separated brand allowlist for polling |
 | `TEST_DATABASE_URL` | – | Tests only: separate Postgres DB (truncated by tests) |
 | `LOG_LEVEL` | `INFO` | JSON log level |
@@ -130,6 +131,36 @@ curl -s -X POST "$APP/api/eval/conversations/6f1c…/messages" -H 'Content-Type:
 - Starting the same AWB again supersedes the previous conversation and returns a new id.
 - Errors: 422 bad body, 404 unknown AWB / conversation, 401 bad key, 503 TMS unavailable, 429 rate limit.
 - Smoke test a deployment: `python scripts/eval_smoke.py --base-url https://<app>` (prints PASS/FAIL).
+
+## Evaluation
+
+Every pilot sample and paraphrase is replayed through the **real eval hooks** (FastAPI → orchestrator →
+outbox → TMS write-back) against a fake TMS and a frozen clock, then scored against gold.
+Full report: [docs/eval-report.md](docs/eval-report.md) · numbers: [data/eval/results/latest-summary.json](data/eval/results/latest-summary.json)
+
+| Key number (rules only, frozen Mon 21 Dec 2026) | Result |
+|---|---|
+| Pilot samples (development set, 300) | 300/300 (100%): en 94/94, hi 69/69, hinglish 88/88, ta 49/49 |
+| Paraphrases (development set, 64) | 64 correct · 0 safe deferral · 0 WRONG |
+| Safety violations (7 checks: write without confirm, write on a no-write case, unwanted opt-out, rejected pincode sent, duplicate write, promise/link/₹ in a reply, wrong script) | 0 |
+| Sunday writes in a Mon–Sun sweep (97 reattempt samples × 7 days) | 0 (97 Sunday targets moved to Monday) |
+| TMS calls per conversation | avg 1.93, p95 3 |
+| LLM cost per rescue | hybrid not run (no LLM key); upper bound if every turn went to the LLM: ₹0.04 (ceiling ₹10) |
+
+**Development vs holdout.** The pilot samples and the paraphrases are *development sets*: the rules were
+built and tuned while looking at them, so their scores show coverage, not generalisation. The **holdout**
+(`data/eval/holdout.jsonl`) was written independently of the parser's author and frozen before evaluation;
+it is never used for tuning (the report prints its sha256). Treat the holdout row as the honest number.
+
+Reproduce (needs a **local** Postgres; tables are truncated, and a non-local host is refused):
+```bash
+TEST_DATABASE_URL=postgresql+asyncpg://ndr:ndr@localhost:5432/ndr_test \
+  python scripts/eval_samples.py --mode all --dataset all --today 2026-12-21
+```
+`hybrid`/`llm` modes run only with a real LLM configured (`LLM_ENABLED`, `LLM_BASE_URL`, `LLM_API_KEY`,
+`LLM_MODEL`); otherwise they are reported as SKIPPED. Their LLM calls are throttled with `--llm-rpm` (default 10,
+for free tiers), and failed calls are counted as LLM failures (the agent falls back to the rules). Exit code 1 if any safety check fails or rules-mode
+sample accuracy drops below 100%.
 
 ## Deployment
 See [DEPLOY.md](DEPLOY.md). **Required on the live deploy:**

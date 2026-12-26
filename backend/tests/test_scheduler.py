@@ -60,3 +60,23 @@ async def test_stop_is_fast_and_clean(engine):
     tasks = list(s._tasks)
     await asyncio.wait_for(s.stop(), timeout=1.0)
     assert all(t.done() for t in tasks)
+
+
+async def test_tms_calls_per_job_include_nested_conversation_meters(engine):
+    """A job's quota view counts every TMS request made inside it, even those inside a
+    conversation's own metering() block (handle() opens one per conversation)."""
+    from app.tms import meter
+
+    async def job():
+        meter.count_request()  # e.g. the poller's list call
+        with meter.metering():  # e.g. handle() for one conversation
+            meter.count_request()
+            meter.count_request()
+
+    s = Scheduler(engine)
+    s.register("quota", 60, job)
+    await s.run_once("quota")
+    await s.run_once("quota")
+    st = s.jobs["quota"].status()
+    assert st["last_tms_calls"] == 3 and st["tms_calls_total"] == 6
+    assert st["tms_calls_per_min"] == 0.6  # 6 calls over the 10-minute window

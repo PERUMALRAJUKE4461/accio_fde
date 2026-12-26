@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     poll_max_pages: int = 50
     # Cap new NDRs per sweep so the demo doesn't spawn 2,000 conversations (LLM cost, noisy console).
     poll_max_new_per_sweep: int = 25
+    # Backlog guard: with this many OPEN conversations for a tenant, a sweep only reads page 1 (a
+    # freshness check) and ingests nothing. Without it, 2,000 already-ingested NDRs cost ~40 list
+    # calls per sweep on a 30 calls/min key, starving live conversations and the demo.
+    poll_max_open_conversations: int = 60
     # Optional comma-separated brand allowlist for polling, e.g. "boAt,Plum". Empty = all brands.
     pilot_brands: str = ""
     # Outbox (M5): after this many attempts a write is abandoned and the conversation goes to ops.
