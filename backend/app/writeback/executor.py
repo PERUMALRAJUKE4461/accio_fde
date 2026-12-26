@@ -297,7 +297,7 @@ async def _settle(
         else:
             # TMSValidationError (422/400), TMSConflict (e.g. OPTED_OUT on a reattempt), 404,
             # auth errors, local ValueError: the same request can never succeed. Don't retry.
-            # TODO(probe): no 409 was observed for writes after RTO (step 14 returned 200), and
+            # Known limitation: no 409 was observed for writes after RTO (step 14 returned 200), and
             # 401 mid-flight (revoked key) is unprobed; both default to failed.
             _finish(s, row, WriteStatus.FAILED, now, base, ids, error=str(err), actor=actor)
             if not isinstance(err, TMSClientError | ValueError):

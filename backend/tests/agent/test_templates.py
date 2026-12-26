@@ -73,3 +73,39 @@ def test_format_date_all_languages():
 
 def test_format_slot():
     assert [format_slot("evening", lang) for lang in LANGS] == ["evening", "शाम", "shaam", "மாலை"]
+
+
+# ---------------- formal tone (brand_configs.tone = 'formal') ----------------
+from app.agent.templates import FORMAL, render  # noqa: E402
+
+FORMAL_IDS = {
+    *(t for t in TEMPLATES if t.startswith("opening_")),
+    *(t for t in TEMPLATES if t.startswith(("confirm_", "done_"))),
+    "abuse_close",
+    "no_promise",
+}
+
+
+def test_formal_covers_openings_confirms_done_abuse_and_no_promise():
+    assert set(FORMAL) == FORMAL_IDS
+
+
+@pytest.mark.parametrize("tid", sorted(FORMAL))
+def test_formal_variants_follow_the_same_rules(tid):
+    assert set(FORMAL[tid]) == set(LANGS)
+    expected = _placeholders(TEMPLATES[tid]["en"])
+    for lang, text in FORMAL[tid].items():
+        assert _placeholders(text) == expected, f"{tid}/{lang}"
+        assert text != TEMPLATES[tid][lang], f"{tid}/{lang} is not actually different"
+        assert _forbidden_hit(text) is None, f"{tid}/{lang}: {_forbidden_hit(text)!r}"
+        assert "http" not in text and "www." not in text
+        if tid.startswith("confirm_"):
+            assert text.rstrip().endswith("?"), f"{tid}/{lang}"
+
+
+def test_render_picks_the_tone_and_falls_back_to_friendly():
+    p = {"brand": "Plum", "awb": "DLV1", "date": "Tue, 22 Dec", "slot": "evening"}
+    assert render("confirm_reattempt", "en", p, tone="formal").startswith("Kindly confirm")
+    assert render("confirm_reattempt", "en", p) == TEMPLATES["confirm_reattempt"]["en"].format(**p)
+    assert render("ask_slot", "en", p, tone="formal") == render("ask_slot", "en", p)  # no formal variant
+    assert render("confirm_reattempt", "en", p, tone="weird") == render("confirm_reattempt", "en", p)

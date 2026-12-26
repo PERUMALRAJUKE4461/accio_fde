@@ -52,6 +52,12 @@ class NDRContext:
     allowed_actions: frozenset[str] = frozenset({"reattempt", "address_update", "prepaid", "rto", "opt_out"})
     ops_contact: str = "Dellivery NDR desk (in-app chat)"
     tone: str = "friendly"
+    # Languages the brand allows us to reply in (brand_configs.languages). Anything else falls
+    # back to the brand's first configured language, preferring English (language_fallback event).
+    languages: tuple[str, ...] = ("en", "hinglish", "hi", "ta")
+    # IST hour at this turn (None = unknown, e.g. pure tests): a slot that already ended today
+    # ("aaj subah" at 2 pm) is re-asked instead of sent to the TMS. Set by the shell from app.clock.
+    now_hour_ist: int | None = None
 
 
 @dataclass(frozen=True)

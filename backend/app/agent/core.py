@@ -37,9 +37,10 @@ from app.agent.dates import (
     is_valid_reattempt_date,
     nearest_valid_date,
     resolve_day_offset,
+    slot_has_passed,
     valid_reattempt_dates,
 )
-from app.agent.language import detect_language, opening_language
+from app.agent.language import brand_language, detect_language, opening_language
 from app.agent.nlu_rules import parse
 from app.agent.types import (
     SCRIPT_OF,
@@ -187,7 +188,7 @@ def _question_text(conv: ConvState, ctx: NDRContext, today: date) -> str:
     params = {**_base(ctx), **_date_params(c, lang), "address": _address_text(c, lang)}
     if tid == "date_out_of_window":
         params["dates"] = ", ".join(T.format_date(d, lang) for d in valid_reattempt_dates(today))
-    return T.render(tid, lang, params)
+    return T.render(tid, lang, params, tone=ctx.tone)
 
 
 # ============================== Start ==============================
@@ -213,10 +214,16 @@ def _opening_id(ctx: NDRContext) -> str:
 def _start(ctx: NDRContext, conv: ConvState) -> StepResult:
     if conv.state != S.NEW:
         return StepResult(conv, [])  # idempotent: a re-delivered Start never sends a 2nd opening
-    lang = opening_language(ctx)
+    wanted = opening_language(ctx)
+    lang = brand_language(ctx, wanted)
     tid = _opening_id(ctx)
     new = replace(conv, state=S.GREETED, lang=lang, script=SCRIPT_OF[lang], asking=tid)
-    return StepResult(new, [_reply(new, tid, _base(ctx)), RecordEvent("opening_sent", {"template": tid})])
+    events = [RecordEvent("opening_sent", {"template": tid}), *_language_fallback(wanted, lang)]
+    return StepResult(new, [_reply(new, tid, _base(ctx)), *events])
+
+
+def _language_fallback(wanted: str, used: str) -> list[Command]:
+    return [] if wanted == used else [RecordEvent("language_fallback", {"wanted": wanted, "used": used})]
 
 
 # ============================== CustomerMessage ==============================
@@ -225,9 +232,14 @@ def _message(ctx: NDRContext, conv: ConvState, ev: CustomerMessage, today: date)
         return StepResult(conv, [RecordEvent("message_in", {"mode": "human"})])
 
     lang, script, confident = detect_language(ev.text, conv.lang)
+    fallback: list[Command] = []
     if confident:
+        used = brand_language(ctx, lang)
+        if used != lang:  # the brand doesn't serve this language: keep replying in an allowed one
+            fallback = _language_fallback(lang, used)
+            lang, script = used, SCRIPT_OF[used]
         conv = replace(conv, lang=lang, script=script)
-    nlu = ev.nlu if ev.nlu is not None else parse(ev.text, conv, ctx)
+    nlu = ev.nlu if ev.nlu is not None else parse(ev.text, conv, ctx, today)
     record = RecordEvent(
         "outcome_extracted", {"intent": str(nlu.intent), "confidence": nlu.confidence, "source": nlu.source}
     )
@@ -241,7 +253,7 @@ def _message(ctx: NDRContext, conv: ConvState, ev: CustomerMessage, today: date)
         return StepResult(replace(conv, handed_off=True), [record, *_handoff(f"message_after_{conv.state.lower()}")])
 
     result = _route(ctx, conv, nlu, today)
-    return StepResult(result.conv, [record, *result.commands])
+    return StepResult(result.conv, [record, *fallback, *result.commands])
 
 
 def _route(ctx: NDRContext, conv: ConvState, nlu: NLUResult, today: date) -> StepResult:
@@ -383,6 +395,12 @@ def _continue_reschedule(ctx: NDRContext, conv: ConvState, today: date) -> StepR
         dates = ", ".join(T.format_date(d, lang) for d in valid_reattempt_dates(today))
         res = _ask(replace(conv, collected=replace(c, date=None)), ctx, "date_out_of_window", {"dates": dates})
         return StepResult(res.conv, [failed, *res.commands])
+    if c.date is not None and c.slot and slot_has_passed(c.date, c.slot, today, ctx.now_hour_ist):
+        # "aaj subah" at 2 pm: keep the day, drop the slot that is over, ask again.
+        conv = replace(conv, collected=replace(c, slot=None))
+        c = conv.collected
+        res = _ask(conv, ctx, "ask_slot", _date_params(c, lang))
+        return StepResult(res.conv, [RecordEvent("validation_failed", {"field": "slot"}), *res.commands])
     if c.date is None and c.slot is None:
         return _ask(conv, ctx, "ask_date_and_slot", {})
     if c.slot is None:

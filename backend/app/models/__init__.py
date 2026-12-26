@@ -173,6 +173,19 @@ class BrandConfig(Base):
     in_pilot: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
+class BrandConfigChange(Base):
+    """Audit trail for console edits of a brand's settings (who changed what, before -> after).
+    Not on shipment_events: a brand setting belongs to no tenant and no AWB."""
+
+    __tablename__ = "brand_config_changes"
+
+    id: Mapped[uuid.UUID] = _pk()
+    brand: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    operator: Mapped[str] = mapped_column(String(40), nullable=False)
+    changes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)  # {field: [before, after]}
+    created_at: Mapped[datetime] = _created()
+
+
 class NdrEvent(Base):
     __tablename__ = "ndr_events"
     __table_args__ = (

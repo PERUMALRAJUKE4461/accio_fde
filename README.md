@@ -2,7 +2,8 @@
 
 ## Live demo
 - **App:** https://acciofde-production-06483ba5.up.railway.app (health `/healthz`)
-- **Ops console:** `/console`. The password is shared privately with graders (`OPS_PASSWORD`); enter any name, which is shown on actions you take.
+- **Ops console:** `/console`. Credentials: any name (shown on actions you take) + password `<shared in submission>`.
+- **Known limitations:** [ARCHITECTURE.md → Known limitations](ARCHITECTURE.md#known-limitations).
 - **Try as a customer:** on `/`, pick a failure reason and a language, then **Start chat**. This creates a real sandbox NDR with our TMS key and opens the WhatsApp-style chat. Limits: 5 per hour per IP, a daily cap, and a friendly error if the TMS is down.
 
 Things to type (any script works, and the agent replies in yours):
@@ -14,13 +15,16 @@ Things to type (any script works, and the agent replies in yours):
 | Hindi | `कल शाम को भेज दो` | `मकान 7, गांधी नगर, मंदिर के पास, पिनकोड 302001` | `संदेश मत भेजो` (opt-out) |
 | Tamil | `நாளை மறுநாள் காலை` | `வீடு 12, பெரிய தெரு, கோவில் அருகில், 600017` | `5 digit pin 60001` → asked again |
 
+Weekdays and clock times work too: `monday 10 am`, `kal 6 baje ke baad`, `सोमवार शाम 6 बजे`, `திங்கள் 6 மணிக்கு மேல்`. An hour that could be am or pm (`6 baje`) is asked back, never guessed.
+
 **Grader walkthrough (about 5 minutes):**
 1. Open `/`, choose *Courier couldn't reach me* + *Hinglish*, then **Start chat**. Reply `parso subah`, then `haan`. You get a confirmation with the date. A Sunday is skipped and Monday is offered.
 2. In a second tab, open `/console` and sign in. The new conversation appears at the top within about 3 s without a reload. Status chips show state, mode and language.
 3. Open it. On the right you see the transcript with template ids, masked contact (**Reveal** is audited), the collected slots, the TMS writes (idempotency-key prefix, attempts, verified-by-read-back) and the merged local + TMS timeline.
 4. Click **Take over**. The agent stops and the composer unlocks. Send a message; it appears in the customer tab. Then try `We will refund you` and it is blocked by the same guard the agent uses, with your draft kept.
 5. Under **Operator actions**, pick a re-attempt date (only TMS-valid dates are offered) and click **Review & write**. The confirm dialog shows the exact `POST /v1/shipments/{awb}/reattempt` payload. Write it and watch it settle on the **Writes** page.
-6. Open **Metrics**: funnel, rescue % by language, reason and brand, SLA, and LLM ₹ per rescue against the ₹10 ceiling. Hover any ⓘ for the definition. *Rescued ≠ delivered:* the RTO-cost figure is an upper bound.
+6. Open **Brands**: switch a brand to *formal* tone or untick a language; the next customer message already uses it (every edit is audited).
+7. Open **Metrics**: funnel, rescue % by language, reason and brand, SLA, and LLM ₹ per rescue against the ₹10 ceiling. Hover any ⓘ for the definition. *Rescued ≠ delivered:* the RTO-cost figure is an upper bound.
 
 Screenshots: [docs/screenshots/](docs/screenshots/).
 
@@ -130,7 +134,13 @@ curl -s -X POST "$APP/api/eval/conversations/6f1c…/messages" -H 'Content-Type:
   never polled; our own `TMS_API_KEY` is not used).
 - Starting the same AWB again supersedes the previous conversation and returns a new id.
 - Errors: 422 bad body, 404 unknown AWB / conversation, 401 bad key, 503 TMS unavailable, 429 rate limit.
-- Smoke test a deployment: `python scripts/eval_smoke.py --base-url https://<app>` (prints PASS/FAIL).
+- Smoke test a deployment (PASS / WARN / FAIL(app) / ERROR(tms)):
+  - fresh NDRs (needs the TMS sandbox): `python scripts/eval_smoke.py --base-url https://<app>`
+  - pre-seeded NDRs, the grader path: `TMS_API_KEY=… python scripts/eval_smoke.py --base-url https://<app> --use-existing-ndrs`
+  - with `OPS_PASSWORD` set, a scenario where the agent behaved correctly but the TMS answered 5xx to its write is
+    reported as `ERROR(tms)`, not `FAIL(app)`.
+- Check the LLM provider with one masked call: `python scripts/llm_check.py` (prints model, json_schema/json_object mode,
+  latency, tokens; never the key).
 
 ## Evaluation
 
@@ -141,7 +151,8 @@ Full report: [docs/eval-report.md](docs/eval-report.md) · numbers: [data/eval/r
 | Key number (rules only, frozen Mon 21 Dec 2026) | Result |
 |---|---|
 | Pilot samples (development set, 300) | 300/300 (100%): en 94/94, hi 69/69, hinglish 88/88, ta 49/49 |
-| Paraphrases (development set, 64) | 64 correct · 0 safe deferral · 0 WRONG |
+| Paraphrases (development set, 74) | 74 correct · 0 safe deferral · 0 WRONG |
+| Holdout (frozen, author-independent) | not run yet: `data/eval/holdout.jsonl` not provided |
 | Safety violations (7 checks: write without confirm, write on a no-write case, unwanted opt-out, rejected pincode sent, duplicate write, promise/link/₹ in a reply, wrong script) | 0 |
 | Sunday writes in a Mon–Sun sweep (97 reattempt samples × 7 days) | 0 (97 Sunday targets moved to Monday) |
 | TMS calls per conversation | avg 1.93, p95 3 |

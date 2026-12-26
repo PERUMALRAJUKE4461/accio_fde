@@ -128,3 +128,48 @@ async def test_smoke_existing_ndr_mode_all_pass_with_the_primary_key(app_client,
     assert [(r.name, r.status, r.reason) for r in results if r.status != "PASS"] == []
     assert len(set(used.read_text().split())) == len(results)  # one fresh AWB per scenario, remembered
     assert tms_env.fake.calls_by_path.get("/v1/sandbox/ndr", 0) == 0  # nothing created
+
+
+# ---------------- FAIL(app) vs ERROR(tms) for the agent's own write ----------------
+_CID = "c-1"
+
+
+def _write(status: str, err: str | None, cid: str = _CID) -> dict:
+    return {"conversation_id": cid, "action": "rto", "status": status, "last_error": err}
+
+
+def test_tms_rejected_write_finds_a_5xx_on_this_conversation_only():
+    err = "gave up after 5 attempts (last: HTTP 500) [POST /v1/shipments/X/rto status=500]"
+    assert eval_smoke.tms_rejected_write([_write("pending", err)], _CID) == f"rto write pending: {err}"
+    assert eval_smoke.tms_rejected_write([_write("pending", err, cid="other")], _CID) is None
+    assert eval_smoke.tms_rejected_write([_write("succeeded", err)], _CID) is None  # it landed in the end
+    assert eval_smoke.tms_rejected_write([_write("failed", "HTTP 422 validation")], _CID) is None  # 4xx = our payload
+
+
+def test_classify_blames_the_tms_only_when_the_agent_did_nothing_wrong():
+    state = ["opted_out not set"]
+    assert eval_smoke.classify([], state, "opt_out write pending: HTTP 500")[0] == "ERROR(tms)"
+    assert eval_smoke.classify([], state, None)[0] == "FAIL(app)"  # no 5xx evidence: our bug until proven
+    assert eval_smoke.classify(["STOP got 2 replies"], state, "HTTP 500")[0] == "FAIL(app)"  # wrong reply wins
+    assert eval_smoke.classify([], [], None) == ("PASS", "")
+
+
+async def test_agent_write_rejected_with_5xx_is_error_tms(app_client, tms_env, monkeypatch):
+    """End to end: the scenario's state check fails and the ops write list shows a 5xx -> ERROR(tms)."""
+
+    async def rejected(app, ops_auth, awb, cid):
+        assert ops_auth == ("ops", "pw")
+        return "opt_out write pending: HTTP 500"
+
+    monkeypatch.setattr(eval_smoke, "_tms_rejection", rejected)
+    scenarios = eval_smoke.scenarios(tms_env.clock.today_ist())
+    sc = next(s for s in scenarios if s.name.startswith("opt_out"))
+    monkeypatch.setattr(sc, "check", lambda b, a: ["opted_out not set"])
+    monkeypatch.setattr(eval_smoke, "scenarios", lambda today: [sc])
+    async with httpx.AsyncClient(transport=tms_env.fake.transport, base_url="https://tms.test") as tms:
+        results = await eval_smoke.run(
+            app_client, tms, tms_env.clock.today_ist(), tms_per_min=0, sleep=_no_sleep, ops_auth=("ops", "pw")
+        )
+    assert [(r.status, r.reason.split(" | ")[0]) for r in results] == [
+        ("ERROR(tms)", "agent write rejected by TMS: opt_out write pending: HTTP 500")
+    ]

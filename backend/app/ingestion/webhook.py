@@ -45,7 +45,7 @@ def _extract(body: Any) -> tuple[str | None, dict[str, Any] | None]:
     """Return (event_type, ndr_dict). Accepts {"event", "data": {...}}, a bare NDR, or {"awb"}."""
     if not isinstance(body, dict):
         return None, None
-    # TODO(probe): step_16 - real webhook payload shape unobserved; all three forms accepted.
+    # Known limitation: step_16 - real webhook payload shape unobserved; all three forms accepted.
     event = body.get("event") or body.get("type")
     data = body.get("data") if isinstance(body.get("data"), dict) else body
     return event, data

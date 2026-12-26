@@ -1,6 +1,6 @@
 # Architecture
 
-> Stub (Module 0). Source of truth: PLAN.md §3–§5. Expanded as modules land.
+> Design source of truth: PLAN.md §3–§5. This file describes what is built.
 
 
 ```
@@ -44,8 +44,15 @@ a template filled with validated, TMS-verified data.
 | `app/agent` | State machine, hybrid NLU, validation, dates, language | M4 |
 | `app/writeback`, `app/timeline` | Outbox with idempotency keys, verify, append-only events | M5 |
 | `app/safety` | PII tokenizer, promise guard, opt-out | M6 |
-| `app/api` + `frontend/` | Eval hooks, chat, ops console, metrics | M4 / M8 |
-| `app/clock.py` | Injectable clock; all business dates in IST | M0 |
+| `app/api` + `frontend/` | Eval hooks + customer chat (M7), ops console + metrics (M8) | M7 / M8 |
+| `app/evaluation`, `scripts/eval_*.py` | Offline eval harness, live smoke, ₹ per rescue | M9 |
+| `app/api/brands.py`, `brand_configs` | Per-brand tone / actions / languages, console editor | M10 |
+| `app/clock.py`, `Dockerfile`, `DEPLOY.md` | Injectable IST clock; deploy skeleton | M0 |
+| `docs/discovery.md` | Discovery note (≤ 2 pages) | M1 |
+
+Bonus (M11): **pincode serviceability** (the agent checks a new pincode with the TMS before confirming,
+`CheckPincode` command) and **Tamil/Devanagari script** replies (language + script detection per message).
+Voice is not built.
 
 ## TMS integration (M2)
 
@@ -199,3 +206,50 @@ per-rescue ceiling.
 **Limitations.** The pilot samples are templated; the paraphrases are author-written; in-process results are not
 network results; LLM numbers depend on the model; rescued ≠ delivered.
 
+
+## Brand configuration (G2)
+`brand_configs` per brand, edited at `/console/brands` (`PUT /api/ops/brands/{brand}`, ops auth, audited in
+`brand_config_changes` as operator + `{field: [before, after]}`). The orchestrator reads it on every turn, so a
+change applies from the customer's next message. What each field changes:
+- **tone** `friendly | formal`: `templates.FORMAL` variants for openings, confirmations, done messages,
+  `abuse_close` and `no_promise` (same placeholders and test-enforced rules as the friendly set).
+- **allowed_actions**: the core never offers or writes a disallowed action (COD opening without the
+  pay-online offer; a disallowed reschedule/address/RTO goes to a human). `opt_out` can't be disabled.
+- **languages**: a customer language the brand doesn't serve is answered in the brand's first language,
+  English preferred (`language_fallback` timeline event). Applies to the opening too.
+- **reminder_minutes** (5–1440) and **ops_contact** (must pass the outbound guard: valid phone or no digits).
+
+## NLU: dates and times (rules)
+Day words (`kal`, `parso`, `நாளை மறுநாள்`…), weekday names in 4 languages (`monday`, `somvar`, `सोमवार`,
+`திங்கள்`) and clock times (`6 pm`, `5 ke baad`, `6 மணிக்கு மேல்`) are parsed by rules, longest phrase
+first. A weekday resolves to the next date strictly after today; the same weekday as today, an hour that
+could be am or pm (`6 baje`), or `kal` + a different weekday is *uncertain* and the agent asks. A slot word
+beats a clock time; a contradiction is uncertain. The shell passes the IST hour, so `aaj subah` at 2 pm is
+re-asked (`dates.SLOT_LAST_HOUR`).
+
+## LLM provider
+`OpenAICompatibleProvider` asks for strict `json_schema`; if the provider rejects it (4xx naming
+response_format/schema, e.g. some Gemini/Groq models) it retries once with `json_object` + the schema in the
+system prompt and validates with Pydantic (`prompts.NluPayload`). The working mode is cached per process.
+A 429 is waited out once only if `Retry-After` fits in `LLM_TIMEOUT_S`; any failure → `LLMUnavailable` →
+the rules path. `scripts/llm_check.py` makes one masked call to check a key.
+
+## TMS outage behaviour (observed 26 Dec 2026)
+The sandbox and all write endpoints returned 500 for hours. Writes stayed `pending`, marked ambiguous, in the
+outbox; the retry job kept the **same Idempotency-Key** and read the shipment back before claiming success;
+customers got "confirming with the courier", never a false "booked"; the job's TMS usage stayed within quota.
+The demo falls back to unused open NDRs when the sandbox can't create one. `eval_smoke.py` reports such
+scenarios as `ERROR(tms)`.
+
+## Known limitations
+- **Unobserved TMS behaviour** (marked `Known limitation:` in code): the real webhook payload shape; event
+  names for address/prepaid/RTO/opt-out writes (verification uses state fields instead); the `detail` text of
+  `REATTEMPT_SCHEDULED`; error codes for 401/404 and a non-prepaid payment mode; whether writes other than
+  reattempt are blocked after opt-out; other `RTO_*` states.
+- **Single instance**: the TMS rate limiter and the LLM mode cache are in-process.
+- **No LLM configured locally**: hybrid/llm eval modes and the measured ₹/rescue are reported as SKIPPED;
+  the ₹ figure is a reference estimate.
+- **Templates** in hinglish/hi/ta (and the formal tone) are author drafts marked `# REVIEW: native speaker`.
+- **Same-day slot cut-offs** (`SLOT_LAST_HOUR`) are our own rule; the TMS does not enforce them.
+- **Rescued ≠ delivered**: the RTO-cost-avoided figure is an upper bound.
+- **Holdout** not yet run: `data/eval/holdout.jsonl` was not provided.

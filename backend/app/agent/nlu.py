@@ -76,7 +76,7 @@ async def interpret(
     """
     if nlu_mode not in NLU_MODES:
         raise ValueError(f"unknown nlu_mode {nlu_mode!r}")
-    rules = parse(text, conv, ctx)
+    rules = parse(text, conv, ctx, today)
     if nlu_mode == "rules":
         return rules, None
     llm_only = nlu_mode == "llm"

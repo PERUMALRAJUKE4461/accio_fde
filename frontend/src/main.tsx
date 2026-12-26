@@ -6,6 +6,7 @@ import "./index.css";
 import ConsoleLayout from "./console/ConsoleLayout";
 import ConversationPage from "./console/ConversationPage";
 import InboxPage from "./console/InboxPage";
+import BrandsPage from "./console/BrandsPage";
 import WritesPage from "./console/WritesPage";
 import ChatPage from "./pages/ChatPage";
 import LandingPage from "./pages/LandingPage";
@@ -40,6 +41,7 @@ createRoot(document.getElementById("root")!).render(
               }
             />
             <Route path="writes" element={<WritesPage />} />
+            <Route path="brands" element={<BrandsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

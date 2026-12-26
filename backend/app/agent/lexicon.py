@@ -46,6 +46,60 @@ DAY_OFFSET: dict[str, dict[str, int]] = {
     "ta": {"இன்று": 0, "நாளை": 1, "நாளை மறுநாள்": 2, "அடுத்த வாரம்": 7},
 }
 
+# Weekday names -> date.weekday() (Monday=0 … Sunday=6). The rules parser turns a hit into a
+# day offset with dates.resolve_weekday(); "next monday" / "agle somvar" match the bare name.
+# Latin short forms are whole words only (phrase_pattern), so "mon" never matches "money"/"month".
+WEEKDAY: dict[str, dict[str, int]] = {
+    "en": {
+        "monday": 0,
+        "mon": 0,
+        "tuesday": 1,
+        "tues": 1,
+        "tue": 1,
+        "wednesday": 2,
+        "wed": 2,
+        "thursday": 3,
+        "thurs": 3,
+        "thur": 3,
+        "thu": 3,
+        "friday": 4,
+        "fri": 4,
+        "saturday": 5,
+        "sat": 5,
+        "sunday": 6,
+        "sun": 6,
+    },
+    "hinglish": {
+        "somvar": 0,
+        "somwar": 0,
+        "mangalvar": 1,
+        "mangalwar": 1,
+        "budhvar": 2,
+        "budhwar": 2,
+        "guruvar": 3,
+        "guruwar": 3,
+        "brihaspativar": 3,
+        "shukravar": 4,
+        "shukrawar": 4,
+        "shanivar": 5,
+        "shaniwar": 5,
+        "ravivar": 6,
+        "raviwar": 6,
+    },
+    "hi": {
+        "सोमवार": 0,
+        "मंगलवार": 1,
+        "बुधवार": 2,
+        "गुरुवार": 3,
+        "बृहस्पतिवार": 3,
+        "शुक्रवार": 4,
+        "शनिवार": 5,
+        "रविवार": 6,
+    },
+    # Tamil names take suffixes ("திங்கள்கிழமை"), so only the left edge is a word boundary.
+    "ta": {"திங்கள்": 0, "செவ்வாய்": 1, "புதன்": 2, "வியாழன்": 3, "வெள்ளி": 4, "சனி": 5, "ஞாயிறு": 6},
+}
+
 SLOT: dict[str, dict[str, str]] = {
     "en": {"morning": "morning", "mrng": "morning", "afternoon": "afternoon", "evening": "evening", "evng": "evening"},
     "hinglish": {

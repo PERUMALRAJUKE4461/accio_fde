@@ -7,5 +7,6 @@
   optout                 local suppression first, TMS opt-out via the outbox
   executor.register_settlement_handler  how M4B learns that a write settled
 
-TODO(M4B): register the settlement handler that feeds WriteSucceeded/WriteFailed into core.step().
+app.main registers the orchestrator's settlement handler, which feeds WriteSucceeded/WriteFailed
+back into core.step().
 """

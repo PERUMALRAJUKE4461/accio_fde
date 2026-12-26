@@ -1,4 +1,1 @@
-"""HTTP API routers (ops, chat, webhooks, eval).
-
-TODO(M0): implement per PLAN.md §5 M0. No business logic in Module 0.
-"""
+"""HTTP API routers: ops console, brands, chat, webhook, demo, eval hooks (wired in app.main)."""

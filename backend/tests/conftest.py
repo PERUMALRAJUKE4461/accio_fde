@@ -51,7 +51,9 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1]
-TABLES = "tenants, ndr_events, conversations, messages, tms_writes, shipment_events, customer_optouts"
+TABLES = (
+    "tenants, ndr_events, conversations, messages, tms_writes, shipment_events, customer_optouts, brand_config_changes"
+)
 
 
 def alembic_config():

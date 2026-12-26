@@ -10,6 +10,8 @@ import json
 from datetime import date
 from typing import Any
 
+from pydantic import BaseModel, model_validator
+
 from app.agent.dates import SLOTS, valid_reattempt_dates
 from app.agent.types import LANGS, Intent
 from app.safety.pii import tokenize
@@ -127,6 +129,30 @@ JSON_SCHEMA: dict[str, Any] = {
         "confidence": {"type": "number"},
     },
 }
+
+
+class NluPayload(BaseModel):
+    """The JSON_SCHEMA above as a Pydantic model: validates answers from providers that only offer
+    json_object mode (the schema is then a prompt, not a guarantee). Unknown keys are ignored."""
+
+    intent: str
+    day_offset: int | None = None
+    weekday: str | None = None
+    slot: str | None = None
+    line1: str | None = None
+    landmark: str | None = None
+    pincode: str | None = None
+    invalid_pincode: str | None = None
+    lang: str | None = None
+    confidence: float
+
+    @model_validator(mode="after")
+    def _enums(self) -> NluPayload:
+        for name, allowed in (("intent", LLM_INTENTS), ("weekday", WEEKDAYS), ("slot", SLOTS), ("lang", LANGS)):
+            value = getattr(self, name)
+            if value is not None and value not in allowed:
+                raise ValueError(f"{name}={value!r} not in {allowed}")
+        return self
 
 
 def _wrap(masked: str) -> str:

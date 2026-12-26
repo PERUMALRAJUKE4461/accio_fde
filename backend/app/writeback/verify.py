@@ -54,7 +54,7 @@ def effect_present(action: str, payload: dict[str, Any], shipment: Shipment, sin
         recent = [e for e in shipment.events("REATTEMPT_SCHEDULED") if (t := _at(e)) is not None and t >= since]
         if not recent:
             return False
-        # TODO(probe): the real "detail" text of REATTEMPT_SCHEDULED was never captured; FakeTMS
+        # Known limitation: the real "detail" text of REATTEMPT_SCHEDULED was never captured; FakeTMS
         # uses "<date> <slot>: <note>". If it doesn't mention date+slot, fall back to next_attempt.
         if any(payload["date"] in str(e.get("detail")) and payload["slot"] in str(e.get("detail")) for e in recent):
             return True
@@ -73,13 +73,13 @@ def effect_present(action: str, payload: dict[str, Any], shipment: Shipment, sin
         mode = getattr(shipment, "payment_mode", None)
         if mode is None:
             return None
-        # probe step 13: the state becomes "PREPAID_PENDING" (payment link sent). TODO(probe): the
+        # probe step 13: the state becomes "PREPAID_PENDING" (payment link sent). Known limitation: the
         # value after the customer pays is unobserved; any PREPAID* counts.
         return str(mode).upper().startswith("PREPAID")
     if action == WriteAction.RTO:
         if shipment.status is None:
             return None
-        # probe step 14: "RTO_CONFIRMED". TODO(probe): other RTO_* states assumed to count too.
+        # probe step 14: "RTO_CONFIRMED". Known limitation: other RTO_* states assumed to count too.
         return shipment.status.upper().startswith("RTO")
     return shipment.opted_out is True  # OPT_OUT (probe step 15: "opted_out": true)
 

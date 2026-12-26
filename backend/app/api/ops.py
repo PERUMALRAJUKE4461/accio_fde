@@ -163,7 +163,7 @@ async def conversation_messages(
     conversation_id: uuid.UUID, sf: async_sessionmaker[AsyncSession] = Depends(get_session_factory)
 ) -> dict:
     """The operator sees what the customer actually wrote (decrypted). Behind ops auth only;
-    logs and messages.text_masked stay masked. TODO(M6): the console conversation view uses this."""
+    logs and messages.text_masked stay masked. The console conversation view uses this."""
     async with sf() as session:
         if await session.get(Conversation, conversation_id) is None:
             raise HTTPException(404, "conversation not found")

@@ -15,6 +15,9 @@ from datetime import date, timedelta
 
 SLOTS: tuple[str, ...] = ("morning", "afternoon", "evening")
 MAX_DAYS_AHEAD = 3
+# The last IST hour at which a same-day slot still makes sense to book. "aaj subah" at 11:00 or
+# later is re-asked (the courier's morning run has left). Our own rule: the TMS doesn't check it.
+SLOT_LAST_HOUR = {"morning": 11, "afternoon": 15, "evening": 20}
 SUNDAY = 6  # date.weekday(): Monday=0 … Sunday=6
 
 
@@ -32,6 +35,21 @@ def valid_reattempt_dates(today: date) -> list[date]:
 def resolve_day_offset(offset: int, today: date) -> date:
     """today + offset, with NO validation: "parso" on a Friday is a Sunday. Validate separately."""
     return today + timedelta(days=offset)
+
+
+def slot_has_passed(d: date, slot: str, today: date, now_hour_ist: int | None) -> bool:
+    """True if d is today and the slot's booking cut-off hour has been reached."""
+    return now_hour_ist is not None and d == today and now_hour_ist >= SLOT_LAST_HOUR[slot]
+
+
+def resolve_weekday(weekday: int, today: date) -> date | None:
+    """The next date with this weekday, strictly after today, with NO window/Sunday validation.
+
+    None when the weekday is today's: "Monday" said on a Monday may mean today or next week, so
+    the agent asks instead of guessing. Beyond today+3 or a Sunday is left to the validator.
+    """
+    ahead = (weekday - today.weekday()) % 7
+    return None if ahead == 0 else today + timedelta(days=ahead)
 
 
 def nearest_valid_date(d: date, today: date) -> date | None:

@@ -5,14 +5,17 @@ but must never be confidently wrong. Every 'certain' below requires an explicit 
 """
 
 import re
+from datetime import date
 
 from app.agent import lexicon as lx
+from app.agent.dates import resolve_weekday
 from app.agent.language import detect_language
 from app.agent.normalize import light, normalize_text, words
 from app.agent.types import ConversationState, ConvState, Intent, NDRContext, NLUResult
 
 # ---------------- dates & slots ----------------
 _DAY_TABLE: dict[str, int] = {p: off for per_lang in lx.DAY_OFFSET.values() for p, off in per_lang.items()}
+_WEEKDAY_TABLE: dict[str, int] = {p: d for per_lang in lx.WEEKDAY.values() for p, d in per_lang.items()}
 _SLOT_TABLE: dict[str, str] = {p: s for per_lang in lx.SLOT.values() for p, s in per_lang.items()}
 
 
@@ -37,6 +40,28 @@ def find_day_offset(norm: str) -> tuple[int | None, bool]:
     return None, len(distinct) > 1
 
 
+def find_weekday_offset(norm: str, today: date | None) -> tuple[int | None, bool]:
+    """(offset, ambiguous) for a named weekday. ambiguous=True when we can't pick ONE date:
+    two different weekdays, the weekday is today's (today or next week?), or no `today` given."""
+    found, _ = _find_all(norm, _WEEKDAY_TABLE)
+    distinct = set(found)
+    if not distinct:
+        return None, False
+    if len(distinct) > 1 or today is None:
+        return None, True
+    d = resolve_weekday(distinct.pop(), today)
+    return (None, True) if d is None else ((d - today).days, False)
+
+
+def merge_day_offsets(offset: int | None, amb: bool, wd_offset: int | None, wd_amb: bool) -> tuple[int | None, bool]:
+    """Combine "kal" with "monday": agreeing -> certain; disagreeing or either unsure -> ambiguous."""
+    if amb or wd_amb:
+        return None, True
+    if offset is not None and wd_offset is not None and offset != wd_offset:
+        return None, True
+    return (offset if offset is not None else wd_offset), False
+
+
 def find_slot(norm: str) -> tuple[str | None, bool]:
     """(slot, ambiguous). "morning or evening" -> (None, True)."""
     found, _ = _find_all(norm, _SLOT_TABLE)
@@ -44,6 +69,83 @@ def find_slot(norm: str) -> tuple[str | None, bool]:
     if len(distinct) == 1:
         return distinct.pop(), False
     return None, len(distinct) > 1
+
+
+# ---------------- clock times -> slot ----------------
+# A number is a time ONLY next to a time marker (am/pm, baje, बजे, மணி, o'clock, after/ke baad), so
+# "6 items", "order 12", "Flat 302" never become a slot. Hours: 07-11 morning, 12-15 afternoon,
+# 16-20 evening; anything else is outside delivery hours -> ambiguous (the agent lists the slots).
+_HOUR = r"(\d{1,2})(?::[0-5]\d)?"
+_AMPM = r"\s*(a\.?m\.?|p\.?m\.?)(?![a-z])"
+_CLOCK_WORD = r"\s*(?:baje|bje|baj|बजे|மணிக்கு|மணி|o'?clock)"
+_AFTER_SUFFIX = r"\s*(?:ke\s+baad|ke\s+bad|के\s+बाद|க்கு\s+மேல்|மேல்)"
+_TIME_RES = [
+    # (regex, is_after). Each regex has groups: hour, then optional am/pm.
+    # "after 2 days" / "after 10 min" are durations, not clock times.
+    (
+        re.compile(
+            rf"(?<![a-z0-9])after\s+{_HOUR}(?:{_AMPM})?(?!\d)(?!\s*(?:day|din|hour|hr|ghant|min|week|hafte|month))"
+        ),
+        True,
+    ),
+    (re.compile(rf"(?<!\d){_HOUR}(?:{_AMPM})?(?:{_CLOCK_WORD})?{_AFTER_SUFFIX}"), True),
+    (re.compile(rf"(?<!\d){_HOUR}{_AMPM}"), False),
+    (re.compile(rf"(?<!\d){_HOUR}(){_CLOCK_WORD}"), False),
+]
+
+
+def _hour_to_slot(h24: int) -> str | None:
+    if 7 <= h24 <= 11:
+        return "morning"
+    if 12 <= h24 <= 15:
+        return "afternoon"
+    if 16 <= h24 <= 20:
+        return "evening"
+    return None
+
+
+def _clock_slot(hour: int, ampm: str | None, after: bool) -> str | None:
+    """One clock mention -> slot, or None when it can't be pinned (6-11 with no am/pm: morning or
+    evening?). Bare 1-5 means afternoon/evening: nobody wants a parcel at 3 am. "after N" means
+    the slot containing N; after 1-6 is pm (nobody says "after 6" meaning 6 am delivery)."""
+    if hour > 23:
+        return None
+    if ampm:
+        pm = ampm.startswith("p")
+        if hour > 12:
+            return None  # "15 pm" is nonsense
+        return _hour_to_slot(hour % 12 + (12 if pm else 0))
+    if hour >= 12:
+        return _hour_to_slot(hour)
+    if 1 <= hour <= (6 if after else 5):
+        return _hour_to_slot(hour + 12)
+    return None
+
+
+def find_time_slot(norm: str) -> tuple[str | None, bool]:
+    """(slot, ambiguous) from clock times. No time mention -> (None, False)."""
+    slots: list[str | None] = []
+    for pattern, after in _TIME_RES:
+        while m := pattern.search(norm):
+            ampm = m.group(2) if m.lastindex and m.lastindex >= 2 else None
+            slots.append(_clock_slot(int(m.group(1)), ampm or None, after))
+            norm = norm[: m.start()] + " " * (m.end() - m.start()) + norm[m.end() :]
+    distinct = set(slots)
+    if not distinct:
+        return None, False
+    if len(distinct) == 1 and None not in distinct:
+        return distinct.pop(), False
+    return None, True
+
+
+def merge_slots(word: str | None, word_amb: bool, clock: str | None, clock_amb: bool) -> tuple[str | None, bool]:
+    """A slot WORD wins over a clock time ("subah 10 baje", "shaam 6 baje"); a clock time that
+    contradicts it ("subah 6 pm") or any ambiguity makes the slot ambiguous."""
+    if word_amb:
+        return None, True
+    if word is not None:
+        return (None, True) if clock is not None and clock != word else (word, False)
+    return clock, clock_amb
 
 
 # ---------------- pincodes ----------------
@@ -249,7 +351,7 @@ def _confirm_word(toks: list[str]) -> str | None:
     return None
 
 
-def parse(text: str, conv: ConvState, ctx: NDRContext) -> NLUResult:
+def parse(text: str, conv: ConvState, ctx: NDRContext, today: date | None = None) -> NLUResult:
     """Classify one customer message. Intent priority (first match wins):
 
     1 opt_out    "STOP" / "stop bhejna band karo"; never substring "stop" ("stop wasting my time")
@@ -263,6 +365,9 @@ def parse(text: str, conv: ConvState, ctx: NDRContext) -> NLUResult:
     9 reschedule date or slot words tied to the delivery ("Aaj match kaun jeeta?" is not)
     10 off_topic hint words or a question with no delivery cue
     11 unclear
+
+    `today` (IST business date) is only needed to turn a weekday name into a day offset; without
+    it a weekday makes the date ambiguous, so the agent asks rather than guesses.
     """
     norm = normalize_text(text)
     toks = words(norm)
@@ -285,8 +390,8 @@ def parse(text: str, conv: ConvState, ctx: NDRContext) -> NLUResult:
     asking = conv.asking or ""
     expect_pin = asking in {"ask_pincode", "pincode_invalid_format", "pincode_unserviceable"}
     valid_pins, bad_pins = extract_pincodes(text, expect_pincode=expect_pin)
-    offset, offset_amb = find_day_offset(norm)
-    slot, slot_amb = find_slot(norm)
+    offset, offset_amb = merge_day_offsets(*find_day_offset(norm), *find_weekday_offset(norm, today))
+    slot, slot_amb = merge_slots(*find_slot(norm), *find_time_slot(norm))
     has_date_data = offset is not None or slot is not None or offset_amb or slot_amb
     landmark_marked = bool(_LM_SUFFIX.search(light(text)) or re.search(r"(?i)\b(?:near|landmark)\s", text))
     has_new_data = has_date_data or bool(valid_pins or bad_pins) or landmark_marked

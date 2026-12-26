@@ -72,3 +72,10 @@ def opening_language(ctx: NDRContext) -> str:
     if ctx.preferred_language in ("en", "hi", "ta", "hinglish"):
         return ctx.preferred_language
     return CITY_DEFAULT.get((ctx.city or "").strip().casefold(), "en")
+
+
+def brand_language(ctx: NDRContext, lang: str) -> str:
+    """lang if the brand allows it, else English if allowed, else the brand's first language."""
+    if lang in ctx.languages or not ctx.languages:
+        return lang
+    return "en" if "en" in ctx.languages else ctx.languages[0]

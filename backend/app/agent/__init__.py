@@ -14,5 +14,6 @@ Modules (all pure: no DB, HTTP, LLM, clock or randomness):
 - templates.py  every reply, 4 languages, no promise words
 - dates.py      re-attempt window rules (today..+3 IST, no Sunday)
 - core.py       the reducer
-TODO(M4B): orchestrator.py (shell: DB load/lock, LLM fallback, execute commands), extractor.py (LLM).
+Shell (impure): orchestrator.py (lock, load, NLU incl. the LLM fallback in nlu.py, step, execute
+commands, persist) and jobs.py (openings, reminders).
 """

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from app.agent.jobs import send_openings, send_reminders
 from app.agent.orchestrator import Runtime, build_llm, make_settlement_handler
-from app.api import auth, chat, console, demo, ops
+from app.api import auth, brands, chat, console, demo, ops
 from app.api import eval as eval_api
 from app.clock import get_clock
 from app.config import Settings, get_settings
@@ -98,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(console.router)
+    app.include_router(brands.router)
     app.include_router(ops.router)
     app.include_router(ops.shipments_router)
     app.include_router(chat.router)

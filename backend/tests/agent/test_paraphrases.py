@@ -6,6 +6,7 @@ split printed at the end is the walkthrough number for "how much never reaches t
 """
 
 import json
+from datetime import date
 from pathlib import Path
 
 from app.agent.nlu_rules import parse
@@ -28,6 +29,7 @@ N = Intent  # short alias keeps the case table readable
 # gold {intent, fields}. Groups: "general", "address_no_keyword" (house numbers, landmark markers
 # and pin words do the work, no "address"/"near"), "not_confident_address" (pincode lookalikes).
 PARAPHRASES_PATH = Path(__file__).resolve().parents[3] / "data" / "eval" / "paraphrases.jsonl"
+TODAY = date(2026, 12, 21)  # a Monday, the same frozen day as scripts/eval_samples.py
 STATES = {"greeted": GREETED, "awaiting_address": ADDR, "confirming_reattempt": CONFIRMING}
 
 
@@ -57,7 +59,7 @@ CASES = [
 def test_paraphrases_never_confidently_wrong():
     confident, deferred, wrong = 0, 0, []
     for text, conv, want_intent, want_fields in CASES:
-        r = parse(text, conv, CTX)
+        r = parse(text, conv, CTX, TODAY)
         if r.confidence == "uncertain":
             deferred += 1
             continue

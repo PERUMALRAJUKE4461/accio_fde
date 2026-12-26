@@ -17,7 +17,9 @@ This is exactly the grader path: pre-seeded NDRs on a key, driven only through t
 Result per scenario:
   PASS        everything checked out
   FAIL(app)   the agent did something wrong              → exit code 1
-  ERROR(tms)  the script's OWN TMS call failed after retries (not the app's fault)
+  ERROR(tms)  the script's OWN TMS call failed after retries, OR the agent behaved correctly but
+              its write was rejected by the TMS with 5xx (left pending/ambiguous in our outbox).
+              The second case needs OPS_PASSWORD: the script reads /api/ops/writes for the AWB.
   WARN        passed, but only after a slow write settled (write_pending, re-checked after 60 s)
 
 Shipment field names are the ones recorded by scripts/probe_tms.py in docs/tms-observations.md:
@@ -390,6 +392,46 @@ class ExistingNdrs:
         return n["awb"], (n.get("customer") or {}).get("preferred_language") == sc.lang
 
 
+_TMS_5XX = re.compile(r"HTTP 5\d\d|status=5\d\d")
+
+
+def tms_rejected_write(writes: list[dict], conversation_id: str) -> str | None:
+    """The error of this conversation's write that the TMS refused with a 5xx, if any.
+
+    Only unfinished writes count: a write that later succeeded/verified is not an outage."""
+    for w in writes:
+        if w.get("conversation_id") != conversation_id or w.get("status") in ("succeeded", "verified"):
+            continue
+        err = w.get("last_error") or ""
+        if _TMS_5XX.search(err):
+            return f"{w.get('action')} write {w.get('status')}: {err}"
+    return None
+
+
+def classify(other_problems: list[str], state_problems: list[str], tms_rejection: str | None) -> tuple[str, str]:
+    """(status, reason). FAIL(app) only when OUR agent did something wrong: a wrong reply, a wrong
+    write, or a write missing for no TMS reason. A shipment left unchanged because the TMS answered
+    5xx to the agent's (correct) write is the TMS's fault -> ERROR(tms)."""
+    if other_problems:
+        return "FAIL(app)", "; ".join(other_problems + state_problems)
+    if state_problems and tms_rejection:
+        return "ERROR(tms)", f"agent write rejected by TMS: {tms_rejection}"
+    if state_problems:
+        return "FAIL(app)", "; ".join(state_problems)
+    return "PASS", ""
+
+
+async def _tms_rejection(app: httpx.AsyncClient, ops_auth: tuple[str, str] | None, awb: str, cid: str) -> str | None:
+    if ops_auth is None:
+        return None  # can't tell an outage from our bug: stay strict (FAIL(app))
+    try:
+        r = await app.get("/api/ops/writes", params={"awb": awb}, auth=ops_auth)
+        r.raise_for_status()
+        return tms_rejected_write(r.json().get("writes", []), cid)
+    except httpx.HTTPError:
+        return None
+
+
 async def run_one(
     app: httpx.AsyncClient,
     tms: Tms,
@@ -398,6 +440,7 @@ async def run_one(
     slow_write_wait_s: float,
     sleep,
     existing: ExistingNdrs | None = None,
+    ops_auth: tuple[str, str] | None = None,
 ) -> Result:
     res = Result(sc.name, "PASS", sc.labels)
     problems: list[str] = []
@@ -446,9 +489,10 @@ async def run_one(
             await sleep(slow_write_wait_s)  # the outbox retry job may still land it
             after = await tms.shipment(awb)
             state = sc.check(before, after)
-        problems += state
-        if problems:
-            res.status, res.reason = "FAIL(app)", "; ".join(problems) + f" | shipment={after}"
+        rejection = await _tms_rejection(app, ops_auth, awb, cid) if state and not problems else None
+        status, reason = classify(problems, state, rejection)
+        if status != "PASS":
+            res.status, res.reason = status, reason + f" | shipment={after}"
         elif slow:
             res.status, res.reason = "WARN", "slow-write: write_pending, settled after re-check"
     except TmsError as e:
@@ -470,6 +514,7 @@ async def run(
     tms_per_min: float = TMS_CALLS_PER_MIN,
     slow_write_wait_s: float = SLOW_WRITE_WAIT_S,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ops_auth: tuple[str, str] | None = None,
 ) -> list[Result]:
     tms = Tms(tms_http, per_min=tms_per_min, sleep=sleep)
     chosen = [s for s in scenarios(today) if not only or only in s.name]
@@ -483,7 +528,10 @@ async def run(
         return [Result(s.name, "ERROR(tms)", s.labels, reason=f"create tenant: {e}") for s in chosen]
     existing = ExistingNdrs(tms, used_file) if use_existing_ndrs else None
     return [
-        await run_one(app, tms, s, slow_write_wait_s=slow_write_wait_s, sleep=sleep, existing=existing) for s in chosen
+        await run_one(
+            app, tms, s, slow_write_wait_s=slow_write_wait_s, sleep=sleep, existing=existing, ops_auth=ops_auth
+        )
+        for s in chosen
     ]
 
 
@@ -525,13 +573,23 @@ async def main() -> int:
         if not a.tenant_key:
             p.error("--use-existing-ndrs needs --tenant-key or TMS_API_KEY in the environment")
         print("mode: existing NDRs: the grader path (pre-seeded NDRs on a key, eval hooks only)")
+    ops_password = os.environ.get("OPS_PASSWORD")
+    ops_auth = ("ops", ops_password) if ops_password else None
+    if ops_auth is None:
+        print("note: OPS_PASSWORD not set: a TMS 5xx on the agent's write will show as FAIL(app)")
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     async with (
         httpx.AsyncClient(base_url=a.base_url, timeout=60) as app,
         httpx.AsyncClient(base_url=a.tms_url, timeout=30) as tms,
     ):
         results = await run(
-            app, tms, today, only=a.only, tenant_key=a.tenant_key, use_existing_ndrs=a.use_existing_ndrs
+            app,
+            tms,
+            today,
+            only=a.only,
+            tenant_key=a.tenant_key,
+            use_existing_ndrs=a.use_existing_ndrs,
+            ops_auth=ops_auth,
         )
     print(report(results))
     return 1 if any(r.status == "FAIL(app)" for r in results) else 0  # ERROR(tms) is not the app's fault

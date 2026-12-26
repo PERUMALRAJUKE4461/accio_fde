@@ -1,4 +1,4 @@
-# Discovery note: Dellivery NDR rescue pilot (DRAFT)
+# Discovery note: Dellivery NDR rescue pilot
 
 Tags: (fact: brief) · (fact: call) kick-off · (data) `docs/pack-analysis.md` · (probe) `docs/tms-observations.md` · (assumption)
 
@@ -16,13 +16,7 @@ About 18% of COD shipments fail the first attempt (fact: brief). A 40-person des
 | Legal | No phone numbers/addresses in third-party AI logs; opt-out honoured permanently |
 
 ## 3. Today's process
-1. The courier attempts delivery and fails → an NDR appears in the TMS.
-2. NDRs are exported to a spreadsheet for 40 agents.
-3. An agent calls; ~65% are never reached (fact: brief).
-4. Often the courier has already marked RTO, so rescue is impossible.
-5. Outcomes are keyed into the TMS by hand; a vendor retry once double-booked a courier (fact: call).
-
-Failure points: latency, coverage, language, re-keying errors.
+Failed attempt → NDR in the TMS → exported to a spreadsheet for 40 agents → an agent calls (~65% never reached, fact: brief) → often the courier has already marked RTO → outcomes re-keyed into the TMS by hand; a vendor retry once double-booked a courier (fact: call). Failure points: latency, coverage, language, re-keying errors.
 
 ## 4. Success metrics
 | Metric | Formula | Baseline | 4-week target | Source | Owner |
@@ -62,15 +56,14 @@ Failure points: latency, coverage, language, re-keying errors.
 | Wrong/double reschedule | Validator (IST window, no Sunday) + confirm-back + intent-derived Idempotency-Key, verify via shipment timeline | Timeline audit; duplicate-write alert |
 | PII to the LLM | Rules-first parser; masking before LLM calls | Log scan for phone/pincode patterns |
 | False promises | Output guard on refund/discount words; templated confirmations | Guard-hit counter; audit sample |
-| Language misdetection | Unicode-script check + per-turn re-detect; confirm-back in that language | Desk takeovers tagged "language" |
 | TMS outage / lost responses | Outbox + retries with the same key; read-after-write verify | Outbox age, failed-write count |
 | Rate-limit starvation | Per-key limiter; interactive writes ahead of the poller | 429 count, queue latency |
-| Distrust of an unknown chat link | Brand name + AWB + item in the opening; no payment asks in chat | Reply rate by brand |
 | Cost overrun (> ₹10) | Small model, rules first, cost logged per message | Console cost-per-rescue tile |
-| TMS accepts a reattempt after RTO; ignores a changed payload under a reused key | Agent state machine blocks post-RTO writes; client compares returned state with request | Client raises on mismatch; timeline audit |
 
-## 8. Open questions
-- **Ritu:** Allowed actions per brand (is prepaid always offered)? Desk hours for hand-offs? Is ≤ ₹10 all-in or LLM-only?
+## 8. Findings during build
+- **TMS outage, 26 Dec (observed live):** `/v1/sandbox/*` and the write endpoints (`/reattempt`, `/address`, `/payment-mode`, `/rto`, `/opt-out`) returned 500 for hours. The system held: writes stayed `pending`/ambiguous in the outbox and were retried with the **same Idempotency-Key**; the customer got "confirming with the courier", never a false "booked"; no duplicate write was possible.
+
+## 9. Open questions
+- **Ritu:** Prepaid offered for every brand? Desk hours for hand-offs? ₹10 all-in or LLM-only?
 - **Karan:** Higher rate limit or a second key? Should the TMS reject reattempts after RTO (it accepts them today)? Webhook retry policy and signing?
-- **Fatima:** Ops contact for abusive customers? Hand over after how many off-topic turns?
-- **Legal:** Is masked text acceptable in LLM logs? Retention period for chats? Must opt-out apply across brands?
+- **Legal:** Masked text in LLM logs OK? Chat retention? Opt-out across brands?

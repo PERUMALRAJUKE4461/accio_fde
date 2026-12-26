@@ -395,7 +395,117 @@ def format_address(line1: str | None, landmark: str | None, pincode: str | None,
     return ", ".join(parts)
 
 
-def render(template_id: str, lang: str, params: dict) -> str:
-    """Fill a template. Unknown language falls back to English (never crash a reply)."""
-    variants = TEMPLATES[template_id]
+# ---------------- brand tone: formal variants ----------------
+# The TEMPLATES above are the "friendly" (default) tone. A brand configured "formal" gets these
+# instead, for the openings, confirmations, done messages, abuse_close and no_promise. Same
+# placeholders, same rules (confirm_* end with "?", no promise words, no URLs): test-enforced.
+# REVIEW: native speaker (formal hinglish / hi / ta)
+_FORMAL_GREETING = {
+    "en": "Good day. This is Dellivery, writing regarding your {brand} order ({awb}).",
+    "hinglish": "Namaskar ji. Dellivery ki taraf se, aapke {brand} order ({awb}) ke sambandh mein.",
+    "hi": "नमस्कार जी। Dellivery की ओर से, आपके {brand} ऑर्डर ({awb}) के संबंध में।",
+    "ta": "வணக்கம். தங்கள் {brand} ஆர்டர் ({awb}) தொடர்பாக Dellivery-இலிருந்து தொடர்பு கொள்கிறோம்.",
+}
+_FRIENDLY_GREETING = {"en": _HI, "hinglish": _HL, "hi": _HH, "ta": _HT}
+
+
+def _formal_opening(tid: str) -> dict[str, str]:
+    """Same body as the friendly opening, behind the respectful greeting."""
+    return {
+        lang: _FORMAL_GREETING[lang] + text.removeprefix(_FRIENDLY_GREETING[lang])
+        for lang, text in TEMPLATES[tid].items()
+    }
+
+
+FORMAL: dict[str, dict[str, str]] = {tid: _formal_opening(tid) for tid in TEMPLATES if tid.startswith("opening_")}
+FORMAL |= {
+    "confirm_reattempt": {
+        "en": "Kindly confirm: re-delivery on {date}, {slot}. May we book it?",
+        "hinglish": "Kripya confirm kijiye ji: dobara delivery {date}, {slot}. Kya hum book kar dein?",
+        "hi": "कृपया पुष्टि करें जी: दोबारा डिलीवरी {date}, {slot}। क्या हम बुक कर दें?",
+        "ta": "தயவுசெய்து உறுதிப்படுத்துங்கள்: மீண்டும் டெலிவரி {date}, {slot}. நாங்கள் பதிவு செய்யலாமா?",
+    },
+    "done_reattempt": {
+        "en": "Thank you. Your delivery has been booked for {date}, {slot}.",
+        "hinglish": "Dhanyavaad ji. Aapki delivery {date}, {slot} ke liye book kar di gayi hai.",
+        "hi": "धन्यवाद जी। आपकी डिलीवरी {date}, {slot} के लिए बुक कर दी गई है।",
+        "ta": "நன்றி. தங்கள் டெலிவரி {date}, {slot} பதிவு செய்யப்பட்டுள்ளது.",
+    },
+    "confirm_address": {
+        "en": "Kindly confirm the new address: {address}. Is this correct?",
+        "hinglish": "Kripya naya address confirm kijiye ji: {address}. Kya yeh sahi hai?",
+        "hi": "कृपया नए पते की पुष्टि करें जी: {address}। क्या यह सही है?",
+        "ta": "தயவுசெய்து புதிய முகவரியை உறுதிப்படுத்துங்கள்: {address}. இது சரியா?",
+    },
+    "done_address": {
+        "en": "Thank you. Your address has been updated to {address}. The courier will use it on the next attempt.",
+        "hinglish": "Dhanyavaad ji. Aapka address {address} update kar diya gaya hai. Courier agli baar isi par"
+        " aayega.",
+        "hi": "धन्यवाद जी। आपका पता {address} अपडेट कर दिया गया है। कूरियर अगली बार इसी पते पर आएगा।",
+        "ta": "நன்றி. தங்கள் முகவரி {address} என புதுப்பிக்கப்பட்டுள்ளது. அடுத்த முறை கூரியர் இங்கு வருவார்.",
+    },
+    "confirm_prepaid": {
+        "en": "Kindly confirm: may we switch this order from cash on delivery to online payment?",
+        "hinglish": "Kripya confirm kijiye ji: kya hum is order ko cash on delivery se online payment par badal dein?",
+        "hi": "कृपया पुष्टि करें जी: क्या हम इस ऑर्डर को कैश ऑन डिलीवरी से ऑनलाइन भुगतान पर बदल दें?",
+        "ta": "தயவுசெய்து உறுதிப்படுத்துங்கள்: இந்த ஆர்டரை கேஷ் ஆன் டெலிவரியிலிருந்து ஆன்லைன் கட்டணத்திற்கு மாற்றலாமா?",
+    },
+    "done_prepaid": {
+        "en": "Thank you. Your order has been switched to online payment. You will receive the payment link from"
+        " Dellivery / {brand} shortly.",
+        "hinglish": "Dhanyavaad ji. Order online payment par badal diya gaya hai. Payment link jaldi Dellivery /"
+        " {brand} se aayega.",
+        "hi": "धन्यवाद जी। ऑर्डर ऑनलाइन भुगतान पर बदल दिया गया है। भुगतान लिंक जल्द ही Dellivery / {brand} से आएगा।",
+        "ta": "நன்றி. ஆர்டர் ஆன்லைன் கட்டணத்திற்கு மாற்றப்பட்டுள்ளது. கட்டண இணைப்பு விரைவில் Dellivery / {brand}-இடமிருந்து வரும்.",
+    },
+    "confirm_rto": {
+        "en": "Understood. Kindly confirm: may we cancel the delivery and return the parcel to {brand}?",
+        "hinglish": "Samajh gaye ji. Kripya confirm kijiye: kya delivery cancel karke parcel {brand} ko wapas"
+        " bhej dein?",
+        "hi": "समझ गए जी। कृपया पुष्टि करें: क्या डिलीवरी रद्द करके पार्सल {brand} को वापस भेज दें?",
+        "ta": "புரிந்தது. தயவுசெய்து உறுதிப்படுத்துங்கள்: டெலிவரியை ரத்து செய்து பார்சலை {brand}-க்கு திருப்பி அனுப்பலாமா?",
+    },
+    "confirm_rto_not_ordered": {
+        "en": "At times a family member places an order on your behalf. If you are certain it is not yours, we"
+        " will return it to {brand}. May we proceed?",
+        "hinglish": "Kabhi kabhi parivaar ka koi sadasya aapki taraf se order kar deta hai. Agar aapko pakka"
+        " yakeen hai, to hum ise {brand} ko wapas bhej denge. Kya hum aage badhein?",
+        "hi": "कभी-कभी परिवार का कोई सदस्य आपकी ओर से ऑर्डर कर देता है। यदि आप निश्चित हैं, तो हम इसे {brand} को"
+        " वापस भेज देंगे। क्या हम आगे बढ़ें?",
+        "ta": "சில நேரங்களில் குடும்ப உறுப்பினர் ஒருவர் தங்கள் சார்பில் ஆர்டர் செய்திருக்கலாம். தங்களுடையது இல்லை"
+        " என்று உறுதியாக இருந்தால், {brand}-க்கு திருப்பி அனுப்புவோம். தொடரலாமா?",
+    },
+    "done_rto": {
+        "en": "Thank you. The parcel will be returned to {brand}.",
+        "hinglish": "Dhanyavaad ji. Parcel {brand} ko wapas bhej diya jayega.",
+        "hi": "धन्यवाद जी। पार्सल {brand} को वापस भेज दिया जाएगा।",
+        "ta": "நன்றி. பார்சல் {brand}-க்கு திருப்பி அனுப்பப்படும்.",
+    },
+    "no_promise": {
+        "en": "We regret that the price or terms of this order cannot be changed. We can arrange a new delivery"
+        " or a return. Which would you prefer?",
+        "hinglish": "Kshama kijiye ji, is order ki keemat ya sharten badli nahi ja saktin. Hum nayi delivery ya"
+        " wapsi karwa sakte hain. Aap kya pasand karenge?",
+        "hi": "क्षमा करें जी, इस ऑर्डर की कीमत या शर्तें बदली नहीं जा सकतीं। हम नई डिलीवरी या वापसी करवा सकते हैं। आप क्या पसंद करेंगे?",
+        "ta": "மன்னிக்கவும், இந்த ஆர்டரின் விலை அல்லது நிபந்தனைகளை மாற்ற இயலாது. புதிய டெலிவரி அல்லது திருப்பி"
+        " அனுப்புதல் ஏற்பாடு செய்யலாம். தாங்கள் எதை விரும்புகிறீர்கள்?",
+    },
+    "abuse_close": {
+        "en": "We apologise for the inconvenience. We will end this conversation here. For assistance, kindly"
+        " contact {ops_contact}.",
+        "hinglish": "Asuvidha ke liye kshama kijiye ji. Hum yeh baatcheet yahin samaapt karte hain. Sahayata ke"
+        " liye kripya {ops_contact} se sampark karein.",
+        "hi": "असुविधा के लिए क्षमा करें जी। हम यह बातचीत यहीं समाप्त करते हैं। सहायता के लिए कृपया {ops_contact} से संपर्क करें।",
+        "ta": "சிரமத்திற்கு வருந்துகிறோம். இந்த உரையாடலை இத்துடன் நிறைவு செய்கிறோம். உதவிக்கு தயவுசெய்து"
+        " {ops_contact}-ஐ தொடர்பு கொள்ளுங்கள்.",
+    },
+}
+TONES = ("friendly", "formal")
+
+
+def render(template_id: str, lang: str, params: dict, tone: str = "friendly") -> str:
+    """Fill a template in the brand's tone. Unknown language falls back to English and an unknown
+    tone / a template with no formal variant falls back to friendly (never crash a reply)."""
+    variants = FORMAL.get(template_id) if tone == "formal" else None
+    variants = variants or TEMPLATES[template_id]
     return variants.get(lang, variants["en"]).format(**params)

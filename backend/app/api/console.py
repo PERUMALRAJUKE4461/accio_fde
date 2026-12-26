@@ -735,4 +735,4 @@ async def metrics(
     }
 
 
-# TODO(M7/M10 brand config): brand settings editing is out of scope for the console (Module 7 prompt).
+# Brand settings editing lives in app/api/brands.py (G2).

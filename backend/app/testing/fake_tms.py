@@ -1,7 +1,7 @@
 """FakeTMS: a stateful, deterministic stand-in for the Dellivery TMS sandbox (httpx.MockTransport).
 
 Behaviour mirrors the docs + what scripts/probe_tms.py observed on the real sandbox
-(docs/tms-observations.md, run 2026-12-22). Anything still unconfirmed is marked TODO(probe).
+(docs/tms-observations.md, run 2026-12-22). Anything the probe did not observe is marked "Known limitation".
 
 Observed facts it reproduces:
   - error bodies {"error": {"code", "message"}}; 422 BAD_DATE / BAD_SLOT / BAD_PINCODE / NOT_SERVICEABLE
@@ -249,7 +249,7 @@ class FakeTMS:
         key = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
         self.calls_by_key[key] += 1
         if not key or (self.valid_keys is not None and key not in self.valid_keys):
-            return _error(401, "UNAUTHORIZED", "Missing or invalid API key")  # TODO(probe): real 401 code
+            return _error(401, "UNAUTHORIZED", "Missing or invalid API key")  # Known limitation: real 401 code
         if (limited := self._rate_limited(key)) is not None:
             return limited
         if self.rng.random() < self.fail_before_commit_rate:
@@ -268,7 +268,7 @@ class FakeTMS:
             return self._list_ndr(request.url.params)
         if m := re.fullmatch(r"/v1/shipments/([^/]+)", path):
             ship = self.shipments.get(m.group(1))
-            return _json(200, ship) if ship else _error(404, "NOT_FOUND", "Unknown AWB")  # TODO(probe): code
+            return _json(200, ship) if ship else _error(404, "NOT_FOUND", "Unknown AWB")  # Known limitation: code
         if m := re.fullmatch(r"/v1/pincodes/([0-9]+)", path):
             pin = m.group(1)
             valid = bool(PINCODE_RE.match(pin))
@@ -300,7 +300,7 @@ class FakeTMS:
     def _handle_post(self, request: httpx.Request, path: str, key: str) -> httpx.Response:
         body = json.loads(request.content or b"{}")
         if path == "/v1/webhooks":
-            return _json(201, {"id": "wh_1", "url": body.get("url")})  # TODO(probe): step_16 shape
+            return _json(201, {"id": "wh_1", "url": body.get("url")})  # Known limitation: step_16 shape
         if path == "/v1/sandbox/ndr":
             self._sandbox_seq += 1
             row = synthetic_ndrs(1, seed=self._sandbox_seq)[0]
@@ -346,7 +346,7 @@ class FakeTMS:
         """Validate + commit one write. Returns (status, body). Commits only on 2xx."""
         ship = self.shipments[awb]
         if ship["opted_out"] and action != "opt-out":
-            # Observed for reattempt (step_15). TODO(probe): other writes after opt-out assumed the same.
+            # Observed for reattempt (step_15). Known limitation: other writes after opt-out assumed the same.
             return 409, {"error": {"code": "OPTED_OUT", "message": "Customer opted out of messages"}}
 
         if action == "reattempt":
@@ -372,23 +372,24 @@ class FakeTMS:
             if pin in self.unserviceable:
                 return 422, {"error": {"code": "NOT_SERVICEABLE", "message": "We do not deliver to this pincode"}}
             if not body.get("line1") or not body.get("city"):
-                # TODO(probe): missing line1/city response unobserved.
+                # Known limitation: missing line1/city response unobserved.
                 return 422, {"error": {"code": "BAD_ADDRESS", "message": "line1 and city required"}}
             ship["address"] = {k: body.get(k) for k in ("line1", "landmark", "city", "pincode")}
             self._event(ship, "ADDRESS_UPDATED", body["line1"])  # no auto re-attempt (probe step_12)
         elif action == "payment-mode":
             if body.get("mode") != "prepaid":
-                return 422, {"error": {"code": "BAD_MODE", "message": "mode must be prepaid"}}  # TODO(probe)
+                # Known limitation: the real error for a non-prepaid mode was not observed.
+                return 422, {"error": {"code": "BAD_MODE", "message": "mode must be prepaid"}}
             ship["payment_mode"] = "PREPAID_PENDING"
             ship["payment_link"] = f"https://pay.dellivery.example/{awb}"
-            self._event(ship, "PAYMENT_MODE_CHANGED", "prepaid")  # TODO(probe): event name unobserved
+            self._event(ship, "PAYMENT_MODE_CHANGED", "prepaid")  # Known limitation: event name unobserved
         elif action == "rto":
             ship["status"] = "RTO_CONFIRMED"
             ship["next_attempt"] = None
-            self._event(ship, "RTO_CONFIRMED", body.get("reason", ""))  # TODO(probe): event name unobserved
+            self._event(ship, "RTO_CONFIRMED", body.get("reason", ""))  # Known limitation: event name unobserved
         elif action == "opt-out":
             ship["opted_out"] = True
-            self._event(ship, "OPTED_OUT", "")  # TODO(probe): event name unobserved
+            self._event(ship, "OPTED_OUT", "")  # Known limitation: event name unobserved
 
         self.write_log.append({"awb": awb, "action": action, "payload": body, "at": self.clock.now_utc().isoformat()})
         for n in self.ndrs:

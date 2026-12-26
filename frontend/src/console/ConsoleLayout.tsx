@@ -10,6 +10,7 @@ const NAV = [
   ["/console", "Inbox"],
   ["/console/metrics", "Metrics"],
   ["/console/writes", "Writes"],
+  ["/console/brands", "Brands"],
 ] as const;
 
 export default function ConsoleLayout() {

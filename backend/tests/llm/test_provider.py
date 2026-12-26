@@ -80,3 +80,104 @@ def test_cost_inr_from_settings():
 
 def test_provider_repr_hides_key():
     assert "sk-test" not in repr(_provider())
+
+
+# ---------------- structured-output fallback (Gemini / Groq) and 429 ----------------
+from app.llm import provider as provider_mod  # noqa: E402
+
+FULL = {
+    "intent": "reschedule",
+    "day_offset": 1,
+    "weekday": None,
+    "slot": "evening",
+    "line1": None,
+    "landmark": None,
+    "pincode": None,
+    "invalid_pincode": None,
+    "lang": "hinglish",
+    "confidence": 0.9,
+}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_mode_cache():
+    provider_mod._MODE_CACHE.clear()
+    yield
+    provider_mod._MODE_CACHE.clear()
+
+
+@respx.mock
+async def test_json_schema_mode_is_used_when_the_provider_accepts_it():
+    route = respx.post(URL).mock(return_value=_ok(FULL))
+    p = _provider()
+    r = await p.extract(MSGS, JSON_SCHEMA)
+    assert route.call_count == 1 and p.mode == "json_schema" and r.data["slot"] == "evening"
+
+
+@respx.mock
+async def test_schema_rejected_falls_back_to_json_object_once_and_is_cached():
+    rejected = httpx.Response(400, json={"error": {"message": "Unknown field response_format.json_schema"}})
+    route = respx.post(URL).mock(side_effect=[rejected, _ok(FULL), _ok(FULL)])
+    p = _provider()
+    r = await p.extract(MSGS, JSON_SCHEMA)
+    second = json.loads(route.calls[1].request.content)
+    assert second["response_format"] == {"type": "json_object"}
+    assert second["messages"][0]["role"] == "system" and '"required"' in second["messages"][0]["content"]
+    assert second["messages"][1:] == MSGS  # the masked customer message is untouched
+    assert r.data == FULL and p.mode == "json_object"
+    await _provider().extract(MSGS, JSON_SCHEMA)  # a new instance in the same process: no re-probe
+    assert json.loads(route.calls[2].request.content)["response_format"] == {"type": "json_object"}
+
+
+@respx.mock
+async def test_json_object_answer_failing_pydantic_validation_is_unavailable():
+    rejected = httpx.Response(400, text="response_format json_schema is not supported")
+    bad = _ok({**FULL, "slot": "midnight"})
+    respx.post(URL).mock(side_effect=[rejected, bad, bad])
+    with pytest.raises(LLMUnavailable, match="invalid JSON"):
+        await _provider().extract(MSGS, JSON_SCHEMA)
+
+
+@respx.mock
+async def test_invalid_json_is_retried_once_then_unavailable():
+    garbage = httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
+    route = respx.post(URL).mock(return_value=garbage)
+    with pytest.raises(LLMUnavailable, match="invalid JSON"):
+        await _provider().extract(MSGS, JSON_SCHEMA)
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_429_with_retry_after_inside_the_budget_is_waited_out_once():
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    limited = httpx.Response(429, headers={"Retry-After": "1"})
+    respx.post(URL).mock(side_effect=[limited, _ok(FULL)])
+    p = OpenAICompatibleProvider(base_url="https://llm.test/v1", api_key="k", model="m-1", timeout_s=5, sleep=sleep)
+    assert (await p.extract(MSGS, JSON_SCHEMA)).data == FULL
+    assert slept == [1.0]
+
+
+@respx.mock
+async def test_429_beyond_the_budget_is_unavailable_without_waiting():
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    route = respx.post(URL).mock(return_value=httpx.Response(429, headers={"Retry-After": "30"}))
+    p = OpenAICompatibleProvider(base_url="https://llm.test/v1", api_key="k", model="m-1", timeout_s=2, sleep=sleep)
+    with pytest.raises(LLMUnavailable, match="429"):
+        await p.extract(MSGS, JSON_SCHEMA)
+    assert route.call_count == 1 and slept == []
+
+
+@respx.mock
+async def test_auth_error_is_not_mistaken_for_a_schema_rejection():
+    route = respx.post(URL).mock(return_value=httpx.Response(401, text="invalid api key"))
+    with pytest.raises(LLMUnavailable, match="401"):
+        await _provider().extract(MSGS, JSON_SCHEMA)
+    assert route.call_count == 1 and provider_mod._MODE_CACHE == {}

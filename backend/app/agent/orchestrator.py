@@ -215,6 +215,8 @@ async def _load(rt: Runtime, conversation_id: uuid.UUID) -> Loaded:
         allowed_actions=frozenset(brand.allowed_actions) if brand else defaults.allowed_actions,
         ops_contact=(brand.ops_contact if brand and brand.ops_contact else defaults.ops_contact),
         tone=brand.tone if brand else defaults.tone,
+        languages=tuple(brand.languages) if brand and brand.languages else defaults.languages,
+        now_hour_ist=rt.clock.now_ist().hour,
     )
     name = decrypt_str(ndr.customer_name_enc) if ndr.customer_name_enc else None
     return Loaded(row.id, tenant, ndr, ctx, load_state(row), name, tenant_api_key(tenant))
@@ -377,7 +379,7 @@ async def _interpret(
             timeout=timeout,
         )
     except TimeoutError:
-        return parse(text_in, L.state, L.ctx), LLMUsage(calls=1, error="timeout")
+        return parse(text_in, L.state, L.ctx, today), LLMUsage(calls=1, error="timeout")
 
 
 async def _record_llm_usage(
@@ -479,7 +481,7 @@ async def _suppress_if_needed(rt: Runtime, L: Loaded, now: datetime) -> None:
 
 def _render_guarded(s: AsyncSession, L: Loaded, cmd: SendReply, state: ConvState) -> tuple[str, str]:
     """Render + guard. Returns (template_id actually sent, text)."""
-    body = T.render(cmd.template_id, cmd.lang, cmd.params)
+    body = T.render(cmd.template_id, cmd.lang, cmd.params, tone=L.ctx.tone)
     c = state.collected
     verdict = check_outbound(body, allowed_numbers=numbers_in([L.ctx.ops_contact]), ignore=[c.line1, c.landmark])
     if verdict.ok:
@@ -495,7 +497,7 @@ def _render_guarded(s: AsyncSession, L: Loaded, cmd: SendReply, state: ConvState
         actor=Actor.SYSTEM,
         data={"template": cmd.template_id, "reasons": verdict.reasons},
     )
-    return "handoff_ops", T.render("handoff_ops", cmd.lang, {})
+    return "handoff_ops", T.render("handoff_ops", cmd.lang, {}, tone=L.ctx.tone)
 
 
 # ---------------------------------------------------------------- executing commands
