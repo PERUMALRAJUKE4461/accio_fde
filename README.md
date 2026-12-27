@@ -2,7 +2,7 @@
 
 ## Live demo
 - **App:** https://ndr-rescue-4461.azurewebsites.net (health `/healthz`)
-- **Ops console:** `/console`. Credentials: any name (shown on actions you take) + password `<shared in submission>`.
+- **Ops console:** https://ndr-rescue-4461.azurewebsites.net/console — username `ops`, password `QR_VDPkTdha3` (demo credentials for evaluators; rotated after 31 Jan).
 - **Known limitations:** [ARCHITECTURE.md → Known limitations](ARCHITECTURE.md#known-limitations).
 - **Try as a customer:** on `/`, pick a failure reason and a language, then **Start chat**. This creates a real sandbox NDR with our TMS key and opens the WhatsApp-style chat. Limits: 5 per hour per IP, a daily cap, and a friendly error if the TMS is down.
 
