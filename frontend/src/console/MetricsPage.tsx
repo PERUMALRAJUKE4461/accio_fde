@@ -3,23 +3,12 @@ import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ErrorBanner, InfoTip, SkeletonRows } from "../components/Feedback";
 import { api, qs } from "../lib/api";
-import { inr, LANGUAGE_LABEL, minutes, REASON_LABEL } from "../lib/format";
+import { daysAgo, inr, istToday, LANGUAGE_LABEL, minutes, REASON_LABEL } from "../lib/format";
 import type { Breakdown, Metrics } from "../lib/types";
-
-function istToday(): string {
-  // en-CA formats as YYYY-MM-DD.
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
-}
-
-function daysAgo(iso: string, n: number): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - n);
-  return d.toISOString().slice(0, 10);
-}
 
 export default function MetricsPage() {
   const today = istToday();
-  const [preset, setPreset] = useState<"today" | "7d" | "custom">("today");
+  const [preset, setPreset] = useState<"today" | "7d" | "custom">("7d"); // a week shows a trend; "Today" is often still empty
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [brand, setBrand] = useState("");
@@ -35,7 +24,7 @@ export default function MetricsPage() {
         <div role="group" aria-label="Date range" className="flex gap-1">
           {(["today", "7d", "custom"] as const).map((p) => (
             <button key={p} type="button" aria-pressed={preset === p} onClick={() => setPreset(p)} className={`rounded-md px-3 py-1.5 ${preset === p ? "bg-slate-900 text-white" : "ring-1 ring-slate-200"}`}>
-              {p === "today" ? "Today" : p === "7d" ? "7 days" : "Custom"}
+              {p === "today" ? "Today" : p === "7d" ? "Last 7 days" : "Custom"}
             </button>
           ))}
         </div>

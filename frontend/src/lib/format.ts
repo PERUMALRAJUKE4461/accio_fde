@@ -69,3 +69,14 @@ export const REASON_LABEL: Record<string, string> = {
   CUSTOMER_REFUSED: "Refused",
   COD_NOT_READY: "COD not ready",
 };
+
+export function istToday(): string {
+  // en-CA formats as YYYY-MM-DD.
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+}
+
+export function daysAgo(iso: string, n: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}

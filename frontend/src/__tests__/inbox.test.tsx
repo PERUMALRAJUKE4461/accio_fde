@@ -26,7 +26,9 @@ describe("Inbox", () => {
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByText("TESTAWB002")).toBeInTheDocument();
     expect(screen.getByText(/hello 1/)).toBeInTheDocument();
-    expect(await screen.findByLabelText("Today's metrics")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Metrics")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Last 7 days" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Contacted last 7 days")).toBeInTheDocument();
   });
 
   it("sends URL filters to the API", async () => {

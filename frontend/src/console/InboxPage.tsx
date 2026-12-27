@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { EmptyState, ErrorBanner, InfoTip, SkeletonRows } from "../components/Feedback";
 import { LanguageBadge, ModeBadge, StateChip, stateLabel } from "../components/StatusChip";
 import { api, qs } from "../lib/api";
-import { inr, LANGUAGE_LABEL, minutes, REASON_LABEL, relative } from "../lib/format";
+import { daysAgo, inr, istToday, LANGUAGE_LABEL, minutes, REASON_LABEL, relative } from "../lib/format";
 import { mergeRows, sinceWithOverlap } from "../lib/rows";
 import type { ConversationRow, Facets, ListResponse, Metrics } from "../lib/types";
 
@@ -175,30 +175,44 @@ export default function InboxPage() {
 }
 
 function MetricsStrip({ includeEval }: { includeEval: boolean }) {
+  // Default "Last 7 days": "Today" is often all zeros early in the day.
+  const [range, setRange] = useState<"7d" | "today">("7d");
+  const today = istToday();
+  const from = range === "7d" ? daysAgo(today, 6) : today;
   const m = useQuery({
-    queryKey: ["metrics-strip", includeEval],
-    queryFn: () => api<Metrics>(`/api/ops/metrics${qs({ include_eval: includeEval })}`),
+    queryKey: ["metrics-strip", includeEval, range, today],
+    queryFn: () => api<Metrics>(`/api/ops/metrics${qs({ from, to: today, include_eval: includeEval })}`),
     refetchInterval: 30_000,
   });
   const d = m.data;
+  const label = range === "7d" ? "last 7 days" : "today";
   const cards: [string, string, string | undefined][] = [
-    ["Contacted today", d ? String(d.contacted) : "…", d?.definitions.contacted],
+    [`Contacted ${label}`, d ? String(d.contacted) : "…", d?.definitions.contacted],
     ["Rescued", d ? (d.rescued_pct === null ? "—" : `${d.rescued_pct}%`) : "…", d?.definitions.rescued_pct],
     ["Median time to resolve", d ? minutes(d.time_to_resolve.median_min) : "…", d?.definitions.time_to_resolve],
     ["₹ per rescue", d ? inr(d.llm.cost_per_rescue_inr) : "…", d?.definitions.cost_per_rescue_inr],
     ["Needs attention", d ? String(d.needs_attention_now) : "…", "Conversations waiting for a human right now."],
   ];
   return (
-    <section aria-label="Today's metrics" className="grid grid-cols-5 gap-3">
-      {cards.map(([label, value, def]) => (
-        <div key={label} className="card px-3 py-2">
-          <div className="flex items-center text-xs text-slate-500">
-            {label}
-            {def && <InfoTip text={def} label={`About ${label}`} />}
+    <section aria-label="Metrics" className="space-y-2">
+      <div role="group" aria-label="Metrics range" className="flex gap-1 text-xs">
+        {(["7d", "today"] as const).map((r) => (
+          <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)} className={`rounded-md px-2 py-1 ${range === r ? "bg-slate-900 text-white" : "ring-1 ring-slate-200"}`}>
+            {r === "7d" ? "Last 7 days" : "Today"}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-5 gap-3">
+        {cards.map(([label, value, def]) => (
+          <div key={label} className="card px-3 py-2">
+            <div className="flex items-center text-xs text-slate-500">
+              {label}
+              {def && <InfoTip text={def} label={`About ${label}`} />}
+            </div>
+            <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
           </div>
-          <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
-        </div>
-      ))}
+        ))}
+      </div>
     </section>
   );
 }

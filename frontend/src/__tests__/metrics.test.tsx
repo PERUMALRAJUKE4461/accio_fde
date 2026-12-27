@@ -20,6 +20,13 @@ describe("Metrics page", () => {
     expect(await screen.findByText("5 · 50%")).toBeInTheDocument();
     expect(screen.getByText(/₹750/)).toBeInTheDocument();
     expect(screen.getByLabelText("Funnel")).toHaveTextContent("ingested11");
+    // Default range is the last 7 days (from = to − 6); "Today" is still one click away.
+    const first = seen[0].searchParams;
+    expect(Date.parse(first.get("to")!) - Date.parse(first.get("from")!)).toBe(6 * 86_400_000);
+    expect(screen.getByRole("button", { name: "Last 7 days" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    await screen.findByText("5 · 50%");
+    expect(seen.at(-1)!.searchParams.get("from")).toBe(seen.at(-1)!.searchParams.get("to"));
 
     await userEvent.hover(screen.getByLabelText("About Est. RTO cost avoided"));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Rescued ≠ delivered");

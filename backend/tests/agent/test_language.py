@@ -26,10 +26,33 @@ def test_first_turn_language_matches_every_sample():
     assert not wrong
 
 
-@pytest.mark.parametrize("text", ["Yes, correct", "STOP", "Sorry, 411021 hai", "ஆம், சரி", "411021", "Haan sahi hai"])
+@pytest.mark.parametrize("text", ["STOP", "411021", "हाँ", "  ...  "])
 def test_neutral_replies_keep_previous_language(text):
     lang, script, ok = detect_language(text, prev="hi")
     assert (lang, script, ok) == ("hi", "devanagari", False)
+
+
+# ---------------- the reply follows the customer's script ----------------
+@pytest.mark.parametrize(
+    ("text", "prev", "lang"),
+    [
+        ("kal shaam", "hi", "hinglish"),  # Latin letters in a Hindi conversation → Hinglish
+        ("Yes, correct", "hi", "hinglish"),
+        ("Sorry, 411021 hai", "hi", "hinglish"),
+        ("कल शाम", "hinglish", "hi"),  # Devanagari in a Hinglish/English conversation → Hindi
+        ("हाँ", "en", "hi"),
+        ("ஆம், சரி", "hi", "ta"),  # Tamil script always → Tamil
+        ("ok", "ta", "ta"),  # Tamil customers type short Latin words
+        ("seri ok", "ta", "ta"),
+        ("I was travelling. Deliver tomorrow in the evening please", "ta", "en"),  # confident English
+        ("Main ghar pe nahi tha, kal dopahar theek hai", "ta", "ta"),  # Latin but not English
+        ("yes", "en", "en"),  # en + Latin: unchanged behaviour
+        ("411021", "hinglish", "hinglish"),
+        ("411021", "ta", "ta"),
+    ],
+)
+def test_reply_script_follows_customer_script(text, prev, lang):
+    assert detect_language(text, prev=prev)[0] == lang
 
 
 def test_tamil_with_english_address_is_tamil():

@@ -42,3 +42,25 @@ DIFFERENT, real reason: the NDR's preferred language is Hindi, the customer wrot
 "kal shaam" / "haan", and the agent kept replying in Devanagari. detect_language() treats messages of
 <= 2 words as not confident and keeps the conversation language, so a short Latin reply never switches
 hi -> hinglish. Open issue: reply script should follow the customer's script (hi <-> hinglish).
+
+
+Final verification 27 Dec 2026 20:36 IST
+skipped 1 already-changed NDR(s): DLVABB3100038: payment mode already PREPAID_PENDING
+PASS       reattempt/en  max 1.5s
+FAIL(app)  reattempt/hinglish  max 1.5s
+PASS       reattempt/hi  max 1.2s
+PASS       reattempt/ta-lexicon  max 1.6s
+PASS       reattempt/ta-llm [LLM]  max 1.3s
+PASS       reattempt/hinglish-llm [LLM]  max 1.7s
+PASS       address_update/en  max 1.3s
+PASS       address_wrong_then_right/hinglish  max 1.2s
+PASS       rto/en  max 1.5s
+PASS       refused/hi  max 1.1s
+PASS       prepaid/hinglish  max 1.3s
+PASS       opt_out/en  max 1.5s
+PASS       abuse_is_not_stop/en  max 1.1s
+PASS       no_promise/en  max 1.2s
+PASS       off_topic/ta  max 1.1s
+eval latency: p50 1.2s, p95 1.5s, max 1.7s (budget 25s)
+summary: PASS 14, WARN 0, FAIL(app) 1, ERROR(tms) 0
+FAIL(app) reattempt/hinglish (DLVABB3100075): NDR preferred_language hi + short Latin reply 'kal shaam' -> replies in Devanagari (write itself correct: REATTEMPT_SCHEDULED 2026-12-28 evening). Known detect_language short-message issue.

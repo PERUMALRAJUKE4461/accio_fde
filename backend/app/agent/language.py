@@ -1,8 +1,8 @@
 """Per-message language + script detection, and the opening-message language.
 
 Deterministic: Unicode blocks decide Hindi vs Tamil; for Latin script a marker-word score
-decides Hinglish vs English. The conversation language is only changed on a CONFIDENT
-detection (see detect_language), so short replies never flip it.
+decides Hinglish vs English. The conversation language changes on a CONFIDENT detection, or
+when a short reply is written in a different script than the conversation's (see detect_language).
 """
 
 import re
@@ -29,6 +29,38 @@ CITY_DEFAULT: dict[str, str] = {
 
 
 def detect_language(text: str, prev: str | None) -> tuple[str, str, bool]:
+    """(lang, script, changed?) for one customer message: the confident detection, then the
+    script rule. WHY the script rule: a Hindi-preference customer who types "kal shaam" in Latin
+    letters must not get a Devanagari reply they may not read; the reply follows how they write."""
+    lang, script, confident = _detect(text, prev)
+    if prev is None:
+        return lang, script, confident
+    if prev == "ta" and confident and lang == "hinglish":
+        # Tamil customers type short Latin words ("ok", "seri"): only confident English moves them.
+        return prev, _script(prev), False
+    if confident:
+        return lang, script, confident
+    norm = normalize_text(text)
+    counts = {
+        "tamil": len(_TAMIL.findall(norm)),
+        "devanagari": len(_DEVA.findall(norm)),
+        "latin": len(_LATIN.findall(norm)),
+    }
+    if not any(counts.values()) or norm.strip(" .!") in lexicon.OPT_OUT_EXACT:
+        # "411021": no letters, no opinion. "STOP" is a keyword everyone types in Latin letters
+        # (the pilot gold keeps Hindi customers who send it in Hindi), not a choice of script.
+        return prev, _script(prev), False
+    written = max(counts, key=lambda k: (counts[k], k != "latin"))  # tie → the Indic script
+    if written == "tamil" and prev != "ta":
+        return "ta", "tamil", True
+    if written == "devanagari" and prev != "hi":
+        return "hi", "devanagari", True
+    if written == "latin" and prev == "hi":
+        return "hinglish", "latin", True
+    return prev, _script(prev), False
+
+
+def _detect(text: str, prev: str | None) -> tuple[str, str, bool]:
     """Return (lang, script, confident). When not confident, lang/script are prev's.
 
     Not confident for: <= 2 words, only digits/punctuation, only yes/no(+filler) words, or STOP.
