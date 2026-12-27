@@ -18,9 +18,9 @@ SETTINGS = Settings()
 GREETED = ConvState(state=ConversationState.GREETED, asking="opening_not_reachable")
 
 
-async def _nlu(text, llm, conv=GREETED, ctx=None):
+async def _nlu(text, llm, conv=GREETED, ctx=None, settings=SETTINGS):
     return await interpret(
-        text, conv, ctx or ctx_for(), TODAY, llm=llm, llm_allowed=True, customer_name="Ritu Sharma", settings=SETTINGS
+        text, conv, ctx or ctx_for(), TODAY, llm=llm, llm_allowed=True, customer_name="Ritu Sharma", settings=settings
     )
 
 
@@ -49,7 +49,9 @@ async def test_uncertain_paraphrase_goes_to_llm_masked_and_is_used():
             }
         }
     )
-    nlu, usage = await _nlu("pls deliver on monday morning", llm)
+    # Own prices, not the developer's .env (a free-tier key there sets them blank → cost 0).
+    priced = SETTINGS.model_copy(update={"llm_price_in_usd_per_mtok": 0.15, "llm_price_out_usd_per_mtok": 0.60})
+    nlu, usage = await _nlu("pls deliver on monday morning", llm, settings=priced)
     assert len(llm.calls) == 1 and usage.calls == 1 and usage.cost_inr > 0
     assert nlu.intent == Intent.RESCHEDULE and nlu.day_offset == 1 and nlu.slot == "morning"  # Tue 22 Dec
 

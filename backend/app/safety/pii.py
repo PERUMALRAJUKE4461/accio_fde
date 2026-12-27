@@ -108,6 +108,23 @@ def detokenize(value: Any, vault: PIIVault) -> Any:
     return value
 
 
+# ANY bracketed upper-case token, numbered or not ("[NUM]", "[PIN_2]", "[ADDRESS]"). Wider than _TOKEN
+# on purpose: an LLM can invent placeholders we never issue, and detokenize leaves those in place.
+# Lower-case "[num]" is ordinary customer text, not a placeholder.
+PLACEHOLDER_RE = re.compile(r"\[[A-Z][A-Z_]*\d*\]")
+
+
+def has_placeholder(value: object) -> bool:
+    """True if a string (or any string inside a dict/list) still contains a placeholder."""
+    if isinstance(value, str):
+        return bool(PLACEHOLDER_RE.search(value))
+    if isinstance(value, dict):
+        return any(has_placeholder(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(has_placeholder(v) for v in value)
+    return False
+
+
 def has_token(value: str) -> bool:
     return bool(_TOKEN.search(value))
 

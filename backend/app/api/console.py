@@ -61,7 +61,7 @@ from app.timeline.events import _sort_key, get_timeline, record_event
 from app.tms import meter
 from app.tms.errors import TMSError
 from app.writeback.executor import execute_write
-from app.writeback.outbox import PINCODE_RE, build_payload, enqueue_write
+from app.writeback.outbox import PINCODE_RE, PlaceholderInPayload, build_payload, enqueue_write
 from app.writeback.types import WriteOutcome, WriteStatus
 
 router = APIRouter(prefix="/api/ops", tags=["console"], dependencies=[Depends(require_ops)])
@@ -652,9 +652,13 @@ async def _check_and_write(
     async with conversation_lock(rt, conversation_id):
         async with rt.sf() as s, s.begin():
             row = await s.get(Conversation, conversation_id, with_for_update=True)
-            write = await enqueue_write(
-                s, tenant=tenant, conversation=row, action=action, payload=payload, clock=rt.clock
-            )
+            try:
+                write = await enqueue_write(
+                    s, tenant=tenant, conversation=row, action=action, payload=payload, clock=rt.clock
+                )
+            except PlaceholderInPayload as exc:
+                # Operators type addresses too: "[NUM]" pasted from a masked transcript must not reach the TMS.
+                raise HTTPException(422, {"message": str(exc)}) from exc
             record_event(
                 s, tenant_id=row.tenant_id, awb=row.awb, conversation_id=row.id, type="operator_action",
                 actor=Actor.OPERATOR, data={"action": action, "operator": operator},

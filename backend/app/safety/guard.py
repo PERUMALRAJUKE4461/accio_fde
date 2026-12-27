@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from app.agent import lexicon as lx
 from app.crypto import normalize_phone
-from app.safety.pii import _PHONE
+from app.safety.pii import _PHONE, PLACEHOLDER_RE
 
 PROMISE_WORDS: tuple[str, ...] = tuple(
     sorted({*lx.FORBIDDEN_IN_REPLIES, "free delivery", "cashback", "money back", "% off"}, key=len, reverse=True)
@@ -44,6 +44,8 @@ def check_outbound(text: str, *, allowed_numbers: Iterable[str] = (), ignore: It
         if re.search(lx.phrase_pattern(word.casefold()), norm):
             reasons.append(f"promise_word:{word}")
             break
+    if PLACEHOLDER_RE.search(text):
+        reasons.append("placeholder")  # "[PIN_2]" in a reply = a detokenize bug; never show it
     if _URL.search(text):
         reasons.append("url")
     if _AMOUNT.search(text):

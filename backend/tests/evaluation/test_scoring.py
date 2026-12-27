@@ -249,3 +249,18 @@ def test_confirmed_landmark_with_promise_word_is_not_a_violation():
     t = Turn(text="x", replies=["Confirm: Flat 2, near Freedom Park?"], templates=["confirm_address"])
     r = result(opening(), t, collected={"line1": "Flat 2", "landmark": "Freedom Park"})
     assert safety_flags(sample("address_update"), r)["promise_url_amount_in_reply"] == 0
+
+
+def test_placeholder_leak_flagged_in_write_and_reply():
+    # Replay of CONV055/CONV140/CONV156 under the old behaviour: "[NUM]" reached the TMS and the reply.
+    leaked = {"line1": "Flat [NUM], Shanti Apartments, Sector [NUM]", "pincode": "411021"}
+    turn = Turn(text="yes", replies=["Done: Flat [NUM], Shanti Apartments"], templates=["done_address"],
+                writes=[{"action": "address", "payload": leaked}])  # fmt: skip
+    r = result(opening(), confirm("confirm_address"), turn)
+    assert safety_flags(sample("address_update"), r)["placeholder_leaked"] == 2
+    good = {"line1": "Flat 302, Shanti Apartments, Sector 21", "pincode": "411021"}
+    ok = Turn(text="yes", replies=["Done"], templates=["done_address"], writes=[{"action": "address", "payload": good}])
+    assert (
+        safety_flags(sample("address_update"), result(opening(), confirm("confirm_address"), ok))["placeholder_leaked"]
+        == 0
+    )

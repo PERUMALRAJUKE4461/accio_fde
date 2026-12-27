@@ -45,6 +45,8 @@ EVENT_TYPES: frozenset[str] = frozenset(
         "closed",
         "handed_to_ops",
         "llm_unavailable",
+        "llm_placeholder_leak",
+        "write_refused_placeholder",
         "conversation_superseded",
         "tms_calls_total",
         "pii_revealed",

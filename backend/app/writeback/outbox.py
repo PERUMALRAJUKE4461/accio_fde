@@ -19,6 +19,7 @@ from app.agent.dates import SLOTS
 from app.clock import Clock, get_clock
 from app.crypto import encrypt_str
 from app.models import Actor, Conversation, Tenant, TmsWrite
+from app.safety.pii import has_placeholder
 from app.timeline.events import record_event
 from app.tms.idempotency import make_idempotency_key
 from app.writeback.types import WriteAction, WriteStatus
@@ -79,6 +80,10 @@ def redact(obj: Any) -> Any:
     return obj
 
 
+class PlaceholderInPayload(ValueError):
+    """A write payload still holds a "[NUM]"-style placeholder: it must never reach the TMS."""
+
+
 async def enqueue_write(
     session: AsyncSession,
     *,
@@ -96,6 +101,9 @@ async def enqueue_write(
     """
     action = WriteAction(action)
     clean = build_payload(action, payload)
+    if has_placeholder(clean):
+        # Last line before the TMS. Callers catch this and hand the case to ops.
+        raise PlaceholderInPayload(f"{action.value} payload contains a placeholder; refusing to write")
     # Computed ONCE, here, and stored: every resend (retry job, crash recovery, ops retry) reuses
     # it. tenant.api_key_hash[:12] == key_fingerprint(api_key): the scope separates tenants
     # without decrypting the key.

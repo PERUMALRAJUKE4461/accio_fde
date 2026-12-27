@@ -78,7 +78,7 @@ from app.tms.errors import TMSError
 from app.tms.registry import TMSClientFactory
 from app.writeback.executor import execute_write, operator_of_write
 from app.writeback.optout import is_opted_out, record_optout
-from app.writeback.outbox import enqueue_write
+from app.writeback.outbox import PlaceholderInPayload, enqueue_write
 from app.writeback.types import WriteOutcome
 
 log = logging.getLogger("app.agent")
@@ -405,6 +405,16 @@ async def _record_llm_usage(
                     llm_cost_inr=usage.cost_inr,
                 )
             )
+        if usage.placeholder_leak:
+            record_event(
+                s,
+                tenant_id=L.tenant.id,
+                awb=L.ctx.awb,
+                conversation_id=L.conv_id,
+                type="llm_placeholder_leak",
+                actor=Actor.SYSTEM,
+                data={},
+            )
         if usage.error:
             record_event(
                 s,
@@ -551,9 +561,20 @@ async def _apply(
                     if cmd.action == "opt_out":
                         # Local suppression commits WITH the outbox row (Module 5: legal-first).
                         await record_optout(s, tenant=L.tenant, conversation=row, ndr_event=L.ndr, clock=rt.clock)
-                    w = await enqueue_write(
-                        s, tenant=L.tenant, conversation=row, action=cmd.action, payload=cmd.payload, clock=rt.clock
-                    )
+                    try:
+                        w = await enqueue_write(
+                            s, tenant=L.tenant, conversation=row, action=cmd.action, payload=cmd.payload, clock=rt.clock
+                        )
+                    except PlaceholderInPayload:
+                        # Defence in depth: never send "[NUM]" to the TMS. A human takes it from here.
+                        record_event(s, **base, type="write_refused_placeholder", actor=Actor.SYSTEM,
+                                     data={"action": cmd.action})  # fmt: skip
+                        record_event(s, **base, type="handed_to_ops", actor=Actor.AGENT,
+                                     data={"reason": "write_refused_placeholder"})  # fmt: skip
+                        result = replace(result, conv=replace(
+                            result.conv, state=S.HUMAN, mode="human", handed_off=True, pending_action=None
+                        ))  # fmt: skip
+                        continue
                     writes.append((cmd.action, w.id))
                 case CheckPincode():
                     checks.append(cmd.pincode)

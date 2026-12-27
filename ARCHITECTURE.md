@@ -242,6 +242,7 @@ The demo falls back to unused open NDRs when the sandbox can't create one. `eval
 scenarios as `ERROR(tms)`.
 
 ## Known limitations
+- **Incident (llm-mode eval, 27 Dec):** the model returned an un-numbered placeholder (`line1 "Flat [NUM], …"`) that detokenize left in place, and it was written to the TMS (CONV055/140/156). Fixed with detokenize validation (any `[UPPER]` token left → LLM output invalid, rules result stands, `llm_placeholder_leak` event), a write-boundary guard (`enqueue_write` refuses, the agent hands off to ops, operator gets 422), an outbound-guard check, and an 8th eval safety check `placeholder_leaked`.
 - **Unobserved TMS behaviour** (marked `Known limitation:` in code): the real webhook payload shape; event
   names for address/prepaid/RTO/opt-out writes (verification uses state fields instead); the `detail` text of
   `REATTEMPT_SCHEDULED`; error codes for 401/404 and a non-prepaid payment mode; whether writes other than

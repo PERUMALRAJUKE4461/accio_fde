@@ -32,7 +32,7 @@ from app.config import Settings
 from app.llm.cost import cost_inr
 from app.llm.prompts import JSON_SCHEMA, LLM_INTENTS, PROMPT_VERSION, WEEKDAYS, build_messages, context_block
 from app.llm.provider import LLMProvider, LLMUnavailable
-from app.safety.pii import PIIVault, detokenize, has_token, mask_for_storage, tokenize
+from app.safety.pii import PIIVault, detokenize, has_placeholder, has_token, mask_for_storage, tokenize
 
 log = logging.getLogger("app.agent.nlu")
 
@@ -51,6 +51,7 @@ class LLMUsage:
     model: str | None = None
     prompt_version: str = PROMPT_VERSION
     error: str | None = None  # "disabled" | "over_budget" | "unavailable" | "invalid_output"
+    placeholder_leak: bool = False  # invalid_output because a field still held "[NUM]"-style text
 
 
 async def interpret(
@@ -121,6 +122,11 @@ async def interpret(
         cost_inr=cost_inr(resp.tokens_in, resp.tokens_out, settings),
         model=llm.model,
     )
+    if leaked_placeholder(resp.data, vault):
+        # e.g. line1 "Flat [NUM], Sector [NUM]": the model echoed a placeholder we never issued.
+        # Trust nothing from this reply; the rules result (usually "uncertain" → re-ask) stands.
+        log.warning("llm_placeholder_leak")
+        return rules, replace(usage, error="invalid_output", placeholder_leak=True)
     llm_nlu = to_nlu(resp.data, vault, text, today)
     if llm_nlu is None:
         return rules, replace(usage, error="invalid_output")
@@ -139,6 +145,14 @@ def _text_field(value: object, vault: PIIVault) -> str | None:
     value = detokenize(value, vault).strip().strip(",").strip()
     # A token we never issued means the model invented or mangled one: drop the field.
     return None if not value or has_token(value) else value
+
+
+_FREE_TEXT_FIELDS = ("line1", "landmark", "pincode", "invalid_pincode")
+
+
+def leaked_placeholder(data: dict, vault: PIIVault) -> bool:
+    """True if any free-text field still holds a placeholder AFTER detokenize (unknown or invented)."""
+    return any(isinstance(data.get(k), str) and has_placeholder(detokenize(data[k], vault)) for k in _FREE_TEXT_FIELDS)
 
 
 def to_nlu(data: dict, vault: PIIVault, original: str, today: date) -> NLUResult | None:

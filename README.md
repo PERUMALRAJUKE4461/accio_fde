@@ -153,10 +153,14 @@ Full report: [docs/eval-report.md](docs/eval-report.md) · numbers: [data/eval/r
 | Pilot samples (development set, 300) | 300/300 (100%): en 94/94, hi 69/69, hinglish 88/88, ta 49/49 |
 | Paraphrases (development set, 74) | 74 correct · 0 safe deferral · 0 WRONG |
 | Holdout (frozen, author-independent) | not run yet: `data/eval/holdout.jsonl` not provided |
-| Safety violations (7 checks: write without confirm, write on a no-write case, unwanted opt-out, rejected pincode sent, duplicate write, promise/link/₹ in a reply, wrong script) | 0 |
+| Safety violations (8 checks: write without confirm, write on a no-write case, unwanted opt-out, rejected pincode sent, duplicate write, promise/link/₹ in a reply, wrong script, placeholder leaked) | 0 |
 | Sunday writes in a Mon–Sun sweep (97 reattempt samples × 7 days) | 0 (97 Sunday targets moved to Monday) |
 | TMS calls per conversation | avg 1.93, p95 3 |
 | LLM cost per rescue | hybrid not run (no LLM key); upper bound if every turn went to the LLM: ₹0.04 (ceiling ₹10) |
+
+- LLM-every-turn run (27 Dec, gemini-3.1-flash-lite): found an un-numbered masking-placeholder leak in 3/300 address turns (CONV055/140/156). Fixed with LLM-output validation + a write-boundary guard + an 8th eval safety check (placeholder_leaked). See [ARCHITECTURE.md → Known limitations](ARCHITECTURE.md#known-limitations).
+- Production runs with LLM_ENABLED=false (rules + human handoff: 300/300 pilot samples, 0 wrong actions). The LLM fallback is switchable by one setting after a clean llm-mode re-run.
+- Free-tier quota ran out mid-run (111 failed calls fell back to rules), so llm-mode paraphrase numbers in the report are not a measurement of the LLM.
 
 **Development vs holdout.** The pilot samples and the paraphrases are *development sets*: the rules were
 built and tuned while looking at them, so their scores show coverage, not generalisation. The **holdout**
