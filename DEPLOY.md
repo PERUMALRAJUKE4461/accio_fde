@@ -1,11 +1,30 @@
 # Deploy
 
-Target: the Docker image on **Railway** (paid Hobby plan) + **Neon** Postgres. Alternative: Fly.io.
+Current host: **Azure App Service**, live at https://ndr-rescue-4461.azurewebsites.net (see the next
+section). Previous host: **Railway** (paid Hobby plan); its steps are kept below. Database: **Neon** Postgres.
 One service, one URL: FastAPI serves the API and the built SPA. On start the container runs
 `alembic upgrade head`, then uvicorn on `$PORT` (see `backend/entrypoint.sh`).
 
 > The live link must stay up and **must not sleep** until **31 Jan 2027**. Graders hit it unannounced,
 > and a cold start can time out their first request. Don't use free tiers that sleep (e.g. Render free).
+
+## Azure App Service (current)
+- **Image:** `.github/workflows/ghcr.yml` builds the repo's `Dockerfile` on every push to `main` and pushes
+  `ghcr.io/perumalrajuke4461/accio_fde:latest` (a public package, so App Service needs no registry credentials).
+- **App Service:** `ndr-rescue-4461`, plan B1 Linux, region `malaysiawest`, resource group `ndr-rg2`.
+  **Always On** is enabled (the app must not sleep), and the health check path is `/healthz`.
+- **Database:** Neon Postgres, using the direct (non-pooler) host.
+- **Settings:** App Service → Configuration → App settings: the same variables as `.env.example`, plus
+  `APP_BASE_URL=https://ndr-rescue-4461.azurewebsites.net`, `PORT=8000`, `WEBSITES_PORT=8000`,
+  `WEBSITES_CONTAINER_START_TIME_LIMIT=600`, and poll settings `POLL_INTERVAL_SECONDS=900`, `POLL_MAX_PAGES=2`,
+  `POLL_MAX_OPEN_CONVERSATIONS=60`. Secrets live only there, never in the repo.
+- **Redeploy:** push to `main` → wait for the "Build & push image to GHCR" run under GitHub → Actions → then
+  ```bash
+  az webapp restart -n ndr-rescue-4461 -g ndr-rg2
+  ```
+  On start the container runs `alembic upgrade head`, so migrations apply automatically.
+- **Only one scheduler:** if the old Railway service is still running, set `ENABLE_SCHEDULER=false` there.
+  Otherwise both hosts poll the same TMS key and share its 30 req/min limit.
 
 ## 1. Neon
 1. Create a project in the `ap-south-1` (Mumbai) or nearest region.

@@ -26,3 +26,6 @@ frontend/playwright-report/
 data/eval/results/*
 !data/eval/results/latest-summary.json
 .smoke_used_awbs
+
+azure-settings.json
+azure-settings-merge.txt

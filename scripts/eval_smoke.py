@@ -356,6 +356,7 @@ class ExistingNdrs:
         self.pool: list[dict] = []
         self.next_page: int | None = 1
         self.pages = 0
+        self.skipped: list[str] = []  # "AWB: reason" for candidates an earlier run already changed
 
     async def _more(self) -> bool:
         if self.next_page is None or self.pages >= EXISTING_MAX_PAGES:
@@ -377,19 +378,47 @@ class ExistingNdrs:
             return n
         return None
 
-    async def pick(self, sc: Scenario) -> tuple[str, bool]:
-        """(awb, opening_in_scenario_language). Same-language NDRs first (reading more pages if
-        needed); then any language. Raises TmsError if nothing matches."""
-        n = self._match(sc, same_lang=True)
-        while n is None and await self._more():
-            n = self._match(sc, same_lang=True)
-        n = n or self._match(sc, same_lang=False)
-        if n is None:
-            raise TmsError(f"no unused open NDR with reason {sc.reason} in {self.pages} pages")
-        self.used.add(n["awb"])
+    def _mark_used(self, awb: str) -> None:
+        self.used.add(awb)
         with self.used_file.open("a") as f:
-            f.write(n["awb"] + "\n")
-        return n["awb"], (n.get("customer") or {}).get("preferred_language") == sc.lang
+            f.write(awb + "\n")
+
+    async def pick(self, sc: Scenario) -> tuple[str, bool, dict]:
+        """(awb, opening_in_scenario_language, shipment snapshot). Same-language NDRs first (reading
+        more pages if needed); then any language. A candidate whose shipment was already changed
+        (an earlier run opted it out, scheduled it, returned it…) is skipped and remembered, since
+        the scenario's state check would fail for reasons that are not the agent's. The snapshot is
+        returned so the caller doesn't GET the shipment twice. Raises TmsError if nothing matches."""
+        while True:
+            n = self._match(sc, same_lang=True)
+            while n is None and await self._more():
+                n = self._match(sc, same_lang=True)
+            n = n or self._match(sc, same_lang=False)
+            if n is None:
+                raise TmsError(f"no unused, untouched open NDR with reason {sc.reason} in {self.pages} pages")
+            self._mark_used(n["awb"])
+            snapshot = await self.tms.shipment(n["awb"])
+            if (why := already_touched(snapshot)) is None:
+                return n["awb"], (n.get("customer") or {}).get("preferred_language") == sc.lang, snapshot
+            self.skipped.append(f"{n['awb']}: {why}")
+
+
+def already_touched(shipment: dict) -> str | None:
+    """Why this shipment can't host a clean scenario, or None if it is untouched: still an open
+    NDR, not opted out, no re-attempt scheduled, still COD, and nothing on its timeline after the
+    failed delivery (covers address / payment-mode / RTO events whose names were never observed)."""
+    if shipment.get("opted_out"):
+        return "already opted out"
+    if (shipment.get("status") or "NDR") != "NDR":
+        return f"status {shipment.get('status')} (RTO/closed)"
+    if shipment.get("next_attempt"):
+        return "re-attempt already scheduled"
+    if (shipment.get("payment_mode") or "COD") != "COD":
+        return f"payment mode already {shipment.get('payment_mode')}"
+    later = [e.get("event") for e in shipment.get("timeline") or [] if e.get("event") != "DELIVERY_FAILED"]
+    if later:
+        return f"already changed: {', '.join(map(str, later))}"
+    return None
 
 
 _TMS_5XX = re.compile(r"HTTP 5\d\d|status=5\d\d")
@@ -447,7 +476,7 @@ async def run_one(
     try:
         opening_lang_ok = True
         if existing is not None:
-            awb, opening_lang_ok = await existing.pick(sc)
+            awb, opening_lang_ok, before = await existing.pick(sc)
         else:
             created = await tms.call(
                 "POST",
@@ -455,7 +484,7 @@ async def run_one(
                 json={"reason_code": sc.reason, "language": sc.lang, "customer_name": "Smoke Test"},
             )
             awb = created["awb"]
-        before = await tms.shipment(awb)
+            before = await tms.shipment(awb)
 
         started = await _eval(app, res, "/api/eval/conversations", {"awb": awb, "tms_api_key": tms.key})
         cid = started["conversation_id"]
@@ -527,12 +556,15 @@ async def run(
     except TmsError as e:
         return [Result(s.name, "ERROR(tms)", s.labels, reason=f"create tenant: {e}") for s in chosen]
     existing = ExistingNdrs(tms, used_file) if use_existing_ndrs else None
-    return [
+    results = [
         await run_one(
             app, tms, s, slow_write_wait_s=slow_write_wait_s, sleep=sleep, existing=existing, ops_auth=ops_auth
         )
         for s in chosen
     ]
+    if existing is not None and existing.skipped:
+        print(f"skipped {len(existing.skipped)} already-changed NDR(s): " + "; ".join(existing.skipped))
+    return results
 
 
 def report(results: list[Result]) -> str:

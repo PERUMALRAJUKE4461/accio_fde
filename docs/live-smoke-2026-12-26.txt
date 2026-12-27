@@ -1,0 +1,1 @@
+mode: existing NDRs: the grader path (pre-seeded NDRs on a key, eval hooks only)

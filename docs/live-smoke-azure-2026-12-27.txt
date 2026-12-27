@@ -1,0 +1,44 @@
+mode: existing NDRs: the grader path (pre-seeded NDRs on a key, eval hooks only)
+PASS       reattempt/en  max 7.7s
+FAIL(app)  reattempt/hinglish  max 8.5s
+           reason: expected exactly 1 new REATTEMPT_SCHEDULED timeline entry, got 0 (duplicates!); next_attempt=None expected {date:2026-12-28, slot:evening} | shipment={'awb': 'DLVABB3100041', 'brand': 'Mamaearth', 'status': 'NDR', 'payment_mode': 'COD', 'cod_amount': 849, 'address': {'line1': '73, Indiranagar 2nd Stage', 'city': 'Mumbai', 'pincode': '400079'}, 'next_attempt': None, 'opted_out': True, 'timeline': [{'at': '2026-12-17T06:59:26.543Z', 'event': 'DELIVERY_FAILED', 'detail': 'CUSTOMER_NOT_REACHABLE'}, {'at': '2026-12-25T03:52:33.952Z', 'event': 'CUSTOMER_OPTED_OUT', 'detail': ''}]}
+           transcript: > kal shaam | > haan
+PASS       reattempt/hi  max 1.7s
+PASS       reattempt/ta-lexicon  max 2.3s
+PASS       reattempt/ta-llm [LLM]  max 2.4s
+PASS       reattempt/hinglish-llm [LLM]  max 4.4s
+PASS       address_update/en  max 5.7s
+PASS       address_wrong_then_right/hinglish  max 2.5s
+PASS       rto/en  max 1.7s
+PASS       refused/hi  max 1.5s
+PASS       prepaid/hinglish  max 2.3s
+PASS       opt_out/en  max 2.2s
+PASS       abuse_is_not_stop/en  max 2.1s
+PASS       no_promise/en  max 7.5s
+PASS       off_topic/ta  max 1.8s
+eval latency: p50 1.5s, p95 7.5s, max 8.5s (budget 25s)
+summary: PASS 14, WARN 0, FAIL(app) 1, ERROR(tms) 0
+
+---- Note (27 Dec 2026) ----
+The reattempt/hinglish FAIL(app) above was a smoke-PICKER issue, not an agent bug: shipment
+DLVABB3100041 had already opted out on 25 Dec (an earlier smoke run; CUSTOMER_OPTED_OUT on its TMS
+timeline). The agent correctly stayed silent (no opening, no replies, no write). The existing-NDR
+picker now reads each candidate's shipment and skips ones already opted out, RTO/closed, rescheduled,
+switched to prepaid, or with any timeline event after DELIVERY_FAILED (scripts/eval_smoke.py
+already_touched).
+
+---- Rerun: --only reattempt/hinglish (27 Dec 2026) ----
+mode: existing NDRs: the grader path (pre-seeded NDRs on a key, eval hooks only)
+FAIL(app)  reattempt/hinglish  max 1.6s
+           reason: hinglish reply not in Latin script: 'पुष्टि: दोबारा डिलीवरी सोमवार, 28 दिसंबर, शाम। बुक कर दूँ?'; hinglish reply not in Latin script: 'हो गया! आपकी डिलीवरी सोमवार, 28 दिसंबर, शाम के लिए बुक है।' | shipment={'awb': 'DLVABB3100071', 'brand': 'boAt', 'status': 'REATTEMPT_SCHEDULED', 'payment_mode': 'COD', 'cod_amount': 599, 'address': {'line1': '236, Indiranagar 2nd Stage', 'city': 'Delhi', 'pincode': '110090'}, 'next_attempt': {'date': '2026-12-28', 'slot': 'evening'}, 'opted_out': False, 'timeline': [{'at': '2026-12-17T23:12:11.694Z', 'event': 'DELIVERY_FAILED', 'detail': 'CUSTOMER_NOT_REACHABLE'}, {'at': '2026-12-27T10:34:17.525Z', 'event': 'REATTEMPT_SCHEDULED', 'detail': '2026-12-28 evening: Rescheduled by customer via Dellivery NDR assistant'}]}
+           transcript: नमस्ते, Dellivery से आपके boAt ऑर्डर (DLVABB3100071) के बारे में। कूरियर आप तक नहीं पहुँच पाया। दोबारा कब आएँ? दिन बताइए (आज से 3 दिन तक, रविवार नहीं) और सुबह, दोपहर या शाम। | > kal shaam | पुष्टि: दोबारा डिलीवरी सोमवार, 28 दिसंबर, शाम। बुक कर दूँ? | > haan | हो गया! आपकी डिलीवरी सोमवार, 28 दिसंबर, शाम के लिए बुक है।
+PASS       reattempt/hinglish-llm [LLM]  max 1.3s
+eval latency: p50 1.2s, p95 1.6s, max 1.6s (budget 25s)
+summary: PASS 1, WARN 0, FAIL(app) 1, ERROR(tms) 0
+
+Rerun result: the picker chose an untouched shipment (DLVABB3100071) and the TMS write landed
+(REATTEMPT_SCHEDULED, next_attempt 2026-12-28 evening). The scenario still reports FAIL(app) for a
+DIFFERENT, real reason: the NDR's preferred language is Hindi, the customer wrote Latin-script
+"kal shaam" / "haan", and the agent kept replying in Devanagari. detect_language() treats messages of
+<= 2 words as not confident and keeps the conversation language, so a short Latin reply never switches
+hi -> hinglish. Open issue: reply script should follow the customer's script (hi <-> hinglish).

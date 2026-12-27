@@ -1,6 +1,6 @@
 # Requirements checklist
 
-Status as of 26 Dec 2026. Live app: https://acciofde-production-06483ba5.up.railway.app.
+Status as of 26 Dec 2026. Live app: https://ndr-rescue-4461.azurewebsites.net.
 Legend: **done** · **partial** (works, with a stated gap) · **missing**.
 
 | # | Requirement | Status | Code evidence | Test evidence | Live evidence | Note |
@@ -16,7 +16,7 @@ Legend: **done** · **partial** (works, with a stated gap) · **missing**.
 | 9 | G1 eval harness + ₹ cost per rescue | partial | `evaluation/runner.py`, `scoring.py`, `report.py`, `scripts/eval_samples.py`, `scripts/llm_check.py` | `tests/evaluation/*` | `docs/eval-report.md` | ₹/rescue is an **estimate** (no LLM key configured): hybrid measured run pending a key |
 | 10 | G2 per-brand tone / allowed actions / languages: change behaviour, viewable/editable | done | `templates.FORMAL` + `render(tone=)`, `core` allowed_actions checks, `language.brand_language`, `api/brands.py:update_brand` | `tests/agent/test_brand_behaviour.py`, `test_templates.py`, `tests/console/test_brands.py`, `frontend/src/__tests__/brands.test.tsx` | `/console/brands` | Audited in `brand_config_changes` (migration 0008) |
 | 11 | Bonus: voice, pincode serviceability, Tamil/Hindi script | partial | serviceability: `CheckPincode` in `core._address` + orchestrator; script: `agent/language.py:detect_language` | `tests/agent/test_core_flows.py` (unserviceable), `test_language.py` | Tamil/Hindi chats in `/` | Voice not built |
-| 12 | Engineering: deploy, README, ARCHITECTURE, tests | done | `Dockerfile`, `DEPLOY.md`, `README.md`, `ARCHITECTURE.md` | full backend suite + frontend tests | Railway deploy, `/healthz` | Live smoke writes blocked by the TMS outage (ERROR(tms), not app) |
+| 12 | Engineering: deploy, README, ARCHITECTURE, tests | done | `Dockerfile`, `DEPLOY.md`, `README.md`, `ARCHITECTURE.md` | full backend suite + frontend tests | Azure App Service deploy, `/healthz` | Live smoke writes blocked by the TMS outage (ERROR(tms), not app) |
 
 **Counts:** 10 done · 2 partial · 0 missing.
 

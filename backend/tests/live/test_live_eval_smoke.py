@@ -2,7 +2,7 @@
 and against a real deployment (markers network+llm; set EVAL_SMOKE_BASE_URL)."""
 
 import os
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -173,3 +173,55 @@ async def test_agent_write_rejected_with_5xx_is_error_tms(app_client, tms_env, m
     assert [(r.status, r.reason.split(" | ")[0]) for r in results] == [
         ("ERROR(tms)", "agent write rejected by TMS: opt_out write pending: HTTP 500")
     ]
+
+
+# ---------------- existing-NDR picker: skip shipments an earlier run already changed ----------------
+_FRESH = {
+    "awb": "A1",
+    "status": "NDR",
+    "payment_mode": "COD",
+    "next_attempt": None,
+    "opted_out": False,
+    "timeline": [{"event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"}],
+}
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({}, None),
+        ({"opted_out": True}, "already opted out"),
+        ({"status": "RTO_CONFIRMED"}, "status RTO_CONFIRMED (RTO/closed)"),
+        ({"next_attempt": {"date": "2026-12-28", "slot": "evening"}}, "re-attempt already scheduled"),
+        ({"payment_mode": "PREPAID_PENDING"}, "payment mode already PREPAID_PENDING"),
+        (
+            {"timeline": [*_FRESH["timeline"], {"event": "ADDRESS_UPDATED", "detail": ""}]},
+            "already changed: ADDRESS_UPDATED",
+        ),
+    ],
+)
+def test_already_touched(change, reason):
+    assert eval_smoke.already_touched({**_FRESH, **change}) == reason
+
+
+async def test_picker_skips_an_opted_out_shipment_and_returns_the_snapshot(tmp_path):
+    """DLVABB3100041 on 27 Dec: opted out by an earlier run, so the agent (correctly) stayed silent
+    and the scenario FAILed. The picker must pass over it to the next untouched NDR."""
+    ships = {"OPTED": {**_FRESH, "awb": "OPTED", "opted_out": True}, "FRESH": {**_FRESH, "awb": "FRESH"}}
+
+    class StubTms:
+        async def call(self, method, path, **kw):
+            ndr = {"reason_code": "CUSTOMER_NOT_REACHABLE", "payment_mode": "COD",
+                   "customer": {"preferred_language": "hinglish"}}  # fmt: skip
+            return {"data": [{**ndr, "awb": "OPTED"}, {**ndr, "awb": "FRESH"}], "next_page": None}
+
+        async def shipment(self, awb):
+            return ships[awb]
+
+    used = tmp_path / "used"
+    picker = eval_smoke.ExistingNdrs(StubTms(), used)
+    sc = next(s for s in eval_smoke.scenarios(date(2026, 12, 27)) if s.name == "reattempt/hinglish")
+    awb, same_lang, snapshot = await picker.pick(sc)
+    assert (awb, same_lang, snapshot["awb"]) == ("FRESH", True, "FRESH")
+    assert picker.skipped == ["OPTED: already opted out"]
+    assert used.read_text().split() == ["OPTED", "FRESH"]  # the skipped one is never tried again
