@@ -64,3 +64,20 @@ PASS       off_topic/ta  max 1.1s
 eval latency: p50 1.2s, p95 1.5s, max 1.7s (budget 25s)
 summary: PASS 14, WARN 0, FAIL(app) 1, ERROR(tms) 0
 FAIL(app) reattempt/hinglish (DLVABB3100075): NDR preferred_language hi + short Latin reply 'kal shaam' -> replies in Devanagari (write itself correct: REATTEMPT_SCHEDULED 2026-12-28 evening). Known detect_language short-message issue.
+
+
+Post-fix verification 27 Dec 2026 21:17 IST
+healthz: status ok, db ok, version 0.1.0 (no commit/sha exposed, so the image can't be confirmed directly)
+--only hinglish:     PASS 4, WARN 0, FAIL(app) 0, ERROR(tms) 0 (p50 1.1s, p95 1.3s, max 1.7s)
+--only ta:           PASS 3, WARN 0, FAIL(app) 0, ERROR(tms) 0 (p50 1.2s, p95 1.5s, max 1.5s)
+--only reattempt/en: PASS 1, WARN 0, FAIL(app) 0, ERROR(tms) 0 (p50 1.1s, p95 1.5s, max 1.5s)
+reattempt/hinglish replies (DLVABB3100093): all 3 Latin script. The picker chose an NDR whose preferred
+language is en, so the replies were English: this run did not exercise the hi-preference case of the fix.
+/console and /console/metrics: 200 HTML. Metrics 21-27 Dec: ingested 1357, contacted 1357, responded 109,
+resolved 87, rescued 67, rto_confirmed 12.
+Hindi-preference demo check (21:20 IST, demo DLVSE0A2225C, CUSTOMER_NOT_REACHABLE, language hi): FAIL
+  opening: Devanagari (expected)
+  > kal shaam  < पुष्टि: दोबारा डिलीवरी सोमवार, 28 दिसंबर, शाम। बुक कर दूँ?   (Devanagari: expected Latin Hinglish)
+  > haan       < हो गया! आपकी डिलीवरी सोमवार, 28 दिसंबर, शाम के लिए बुक है।     (Devanagari: expected Latin Hinglish)
+  TMS: exactly 1 new REATTEMPT_SCHEDULED, next_attempt 2026-12-28 evening (write correct).
+  The same flow passes locally (test_reply_script.py), so Azure is most likely still running the pre-fix image.
